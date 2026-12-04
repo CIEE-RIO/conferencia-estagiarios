@@ -10,6 +10,8 @@ A conferência manual no GitHub Pages processa os CSVs no navegador. O download 
 4. Clique em **Importar dos sistemas** para salvar o link e iniciar a coleta. Se houver uma validação, clique em **Abrir login oficial**, conclua a autenticação no Edge, feche essa janela e repita a importação.
 5. Depois do primeiro teste, salve o horário. O coletor precisa ficar aberto e o Windows ligado e conectado. Se o coletor abrir depois do horário, ele ainda tenta rodar uma vez naquele dia. A hora é a hora local do Windows.
 
+Se aparecer **Aguardando o CSV** ou uma orientação de exportação manual, volte ao Airtable aberto pelo coletor. Clique nos três pontos e em **Export data as CSV**. O painel retoma a conferência ao receber o arquivo.
+
 O Airtable exporta a seleção atual da tela **Estagiários**. Para trocar de cliente, ajuste a seleção na origem e os filtros no portal. Os arquivos temporários são descartados depois da coleta. Os detalhes do cruzamento ficam disponíveis apenas durante a execução do programa local.
 
 ## Autorizar o coletor no Firebase
