@@ -265,7 +265,7 @@ function connectCollector(readSettings) {
     try {
       const state = await api('status');
       collect.disabled = starting || ['executando', 'validando'].includes(state.status);
-      validate.hidden = state.status !== 'validacao';
+      validate.hidden = !state.fonte || !['validacao', 'erro'].includes(state.status);
       requiredSource = state.fonte;
       const labels = {
         pronto: 'Pronto para importar.',
