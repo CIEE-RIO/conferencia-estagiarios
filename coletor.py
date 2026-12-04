@@ -261,40 +261,44 @@ def airtable_filter_selection(chip):
     return chip.evaluate(
         r"""el => {
             const control = el.closest('button, [role=button], [aria-haspopup]') || el;
-            return [control.getAttribute('aria-label'), control.innerText]
-                .filter(Boolean).map(text => text.replace(/[×✕✖]/g, '').trim().replace(/\s+/g, ' '));
+            const nearby = [];
+            const box = control.getBoundingClientRect();
+            for (let node = control, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
+                const area = node.getBoundingClientRect();
+                if (area.height > box.height + 10 || area.width > Math.max(box.width + 180, 380)) break;
+                nearby.push(node.getAttribute('aria-label'), node.innerText);
+            }
+            return nearby.filter(Boolean).map(text => text.normalize('NFC')
+                .replace(/[×✕✖⌄▾\u200b\ufeff]/g, '').trim().replace(/\s+/g, ' '));
         }"""
     )
 
 
-def airtable_filter_options(page, anchor, wanted):
+def airtable_filter_option(page, anchor, wanted):
     controls = page.locator('input[type="checkbox"]:visible, [role="checkbox"]:visible, [role="option"]:visible')
-    matches = controls.evaluate_all(
+    match = controls.evaluate_all(
         r"""(items, {anchor, wanted}) => {
-            if (!anchor) return {target: -1, other: []};
-            const normalize = text => text.trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
-            const result = {target: -1, other: [], selected: false};
+            if (!anchor) return null;
+            const normalize = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
+            let target = null;
             items.forEach((item, index) => {
                 const box = item.getBoundingClientRect();
                 if (box.left < anchor.x - 24 || box.left > anchor.x + 230
                     || box.top < anchor.y + anchor.height - 3 || box.top > anchor.y + anchor.height + 360) return;
                 const wrapper = item.closest('label, [role="option"], [role="checkbox"]') || item.parentElement;
-                const name = item.getAttribute('aria-label') || (item.labels?.length && item.labels[0].innerText)
-                    || wrapper.getAttribute('aria-label') || wrapper.innerText || '';
+                const names = [item.getAttribute('aria-label'), item.labels?.[0]?.innerText,
+                    wrapper.getAttribute('aria-label'), wrapper.innerText];
+                if (!names.some(name => name && normalize(name) === normalize(wanted))) return;
                 const selected = item.checked === true || item.getAttribute('aria-checked') === 'true'
-                    || item.getAttribute('aria-selected') === 'true' || item.dataset.state === 'checked';
-                if (normalize(name) === normalize(wanted)) {
-                    result.target = index;
-                    result.selected = selected;
-                } else if (selected && name.trim()) {
-                    result.other.push(index);
-                }
+                    || item.getAttribute('aria-selected') === 'true' || item.dataset.state === 'checked'
+                    || Boolean(wrapper.querySelector('input:checked, [aria-checked="true"]'));
+                if (!target || selected) target = {index, selected};
             });
-            return result;
+            return target;
         }""",
         {"anchor": anchor, "wanted": wanted},
     )
-    return controls, matches
+    return (controls.nth(match["index"]), match["selected"]) if match else (None, False)
 
 
 def apply_airtable_filter(page, label, wanted):
@@ -302,7 +306,7 @@ def apply_airtable_filter(page, label, wanted):
     if not wanted:
         return
 
-    chip_name = re.compile(rf"^{re.escape(label)}(?:\s+(?:is|é|está|=|:)\b.*)?$", re.I | re.S)
+    chip_name = re.compile(rf"^{re.escape(label)}(?:\s*(?:(?:is|é|está)\b|=|:).*)?$", re.I | re.S)
     chip = page.get_by_role("button", name=chip_name).or_(page.get_by_text(chip_name)).filter(visible=True).first
     expected = re.compile(
         rf"^{re.escape(label)}\s*(?:(?:is|é|está|=|:)\s*)?{re.escape(wanted)}$", re.I
@@ -315,6 +319,7 @@ def apply_airtable_filter(page, label, wanted):
 
         chip.click()
         anchor = chip.bounding_box()
+        search = None
         if label == "Cliente":
             search = page.get_by_placeholder(re.compile(r"^(Find a client|Pesquisar cliente)$", re.I)).filter(visible=True).first
             if search.is_visible():
@@ -322,42 +327,42 @@ def apply_airtable_filter(page, label, wanted):
 
         option_text = page.get_by_text(wanted, exact=True).filter(visible=True)
         for _ in range(22):
-            controls, options = airtable_filter_options(page, anchor, wanted)
-            if options["target"] >= 0:
-                if not options["selected"]:
-                    controls.nth(options["target"]).click()
+            option, selected = airtable_filter_option(page, anchor, wanted)
+            if option is not None:
+                if not selected:
+                    option.click()
                 break
-            position = option_text.evaluate_all(
+            visible_option = option_text.evaluate_all(
                 """(items, anchor) => {
-                    if (!anchor) return -1;
-                    return items.findIndex(element => {
+                    if (!anchor) return null;
+                    const index = items.findIndex(element => {
                         const box = element.getBoundingClientRect();
                         return box.left >= anchor.x - 24 && box.left <= anchor.x + 220
                             && box.top >= anchor.y + anchor.height - 3
                             && box.top <= anchor.y + anchor.height + 320;
                     });
+                    if (index < 0) return null;
+                    const row = items[index].closest('label, [role="option"], [role="checkbox"]') || items[index].parentElement;
+                    const selected = row.getAttribute('aria-checked') === 'true'
+                        || row.getAttribute('aria-selected') === 'true' || row.dataset.state === 'checked'
+                        || Boolean(row.querySelector('input:checked, [aria-checked="true"]'));
+                    return {index, selected};
                 }""",
                 anchor,
             )
-            if position >= 0:
-                option_text.nth(position).click()
+            if visible_option is not None:
+                if not visible_option["selected"]:
+                    option_text.nth(visible_option["index"]).click()
                 break
             page.wait_for_timeout(300)
         else:
             raise ValueError(f"Airtable: não encontrei a opção configurada no filtro {label}.")
 
-        if label == "Cliente" and search.is_visible():
-            search.fill("")
-        # A seleção pode reorganizar as opções. Releia os controles após cada mudança.
-        for _ in range(15):
+        # O Airtable recria a lista após a seleção. Confirme o filtro sem clicar novamente.
+        for _ in range(22):
             if any(expected.fullmatch(text) for text in airtable_filter_selection(chip)):
-                page.keyboard.press("Escape")
-                return
-            controls, options = airtable_filter_options(page, anchor, wanted)
-            if options["other"]:
-                controls.nth(options["other"][0]).click()
-            else:
-                page.wait_for_timeout(300)
+                break
+            page.wait_for_timeout(300)
         page.keyboard.press("Escape")
         if not any(expected.fullmatch(text) for text in airtable_filter_selection(chip)):
             raise ValueError(f"Airtable: não consegui confirmar o filtro {label} antes de exportar.")
