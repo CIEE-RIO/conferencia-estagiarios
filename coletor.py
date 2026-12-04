@@ -257,18 +257,76 @@ def collect_backoffice(page, contract, directory):
         return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
 
 
-def collect_airtable(page, directory, url):
+def apply_airtable_filter(page, label, wanted):
+    wanted = wanted.strip()
+    if not wanted:
+        return
+
+    chip_name = re.compile(rf"^{re.escape(label)}(?:\s+(?:is|é)\b.*)?$", re.I | re.S)
+    chip = page.get_by_role("button", name=chip_name).or_(page.get_by_text(chip_name)).filter(visible=True).first
+    expected = re.compile(
+        rf"^{re.escape(label)}\s+(?:is|é)\s+{re.escape(wanted)}$", re.I
+    )
+    with source_step(page, "Airtable", f"aplicar o filtro {label}"):
+        wait_for_view(page, chip, "Airtable")
+        selection = chip.evaluate(
+            r"""el => (el.closest('button, [role=button], [aria-haspopup]') || el)
+                .innerText.trim().replace(/\s+/g, ' ')"""
+        )
+        if expected.fullmatch(selection):
+            return
+        if selection.casefold() not in {label.casefold(), f"{label} is".casefold(), f"{label} é".casefold()}:
+            raise ValueError(f"Airtable: ajuste o filtro {label} para a opção configurada no painel.")
+
+        chip.click()
+        anchor = chip.bounding_box()
+        if label == "Cliente":
+            search = page.get_by_placeholder(re.compile(r"^(Find a client|Pesquisar cliente)$", re.I)).filter(visible=True).first
+            if search.is_visible():
+                search.fill(wanted)
+
+        option = page.get_by_role("checkbox", name=wanted, exact=True).or_(
+            page.get_by_role("option", name=wanted, exact=True)
+        ).or_(page.get_by_text(wanted, exact=True)).filter(visible=True)
+        for _ in range(20):
+            position = option.evaluate_all(
+                """(items, anchor) => {
+                    if (!anchor) return -1;
+                    return items.findIndex(element => {
+                        const box = element.getBoundingClientRect();
+                        return box.left >= anchor.x - 24 && box.left <= anchor.x + 220
+                            && box.top >= anchor.y + anchor.height - 3
+                            && box.top <= anchor.y + anchor.height + 320;
+                    });
+                }""",
+                anchor,
+            )
+            if position >= 0:
+                option.nth(position).click()
+                break
+            page.wait_for_timeout(300)
+        else:
+            raise ValueError(f"Airtable: não encontrei a opção configurada no filtro {label}.")
+
+        page.keyboard.press("Escape")
+        confirmed = page.get_by_role("button", name=expected).or_(page.get_by_text(expected)).filter(visible=True).first
+        wait_for_view(page, confirmed, "Airtable", timeout=8000)
+
+
+def collect_airtable(page, directory, url, settings):
     with source_step(page, "Airtable", "abrir a página Estagiários"):
         open_source(page, url, "Airtable", login=False)
         if login_view(page, "Airtable"):
             raise LoginRequired("Airtable")
 
     try:
+        apply_airtable_filter(page, "Status", settings.get("status", ""))
+        apply_airtable_filter(page, "Cliente", settings.get("client", ""))
         export = airtable_export_control(page)
         with source_step(page, "Airtable", "baixar o CSV"):
             download = download_from(page, export)
-    except ValueError:
-        download = wait_airtable_export(page)
+    except ValueError as error:
+        download = wait_airtable_export(page, str(error))
 
     return read_csv_download(download, directory, "airtable.csv", "CPF do estag", ",")
 
@@ -329,7 +387,7 @@ def airtable_export_control(page):
     return export
 
 
-def wait_airtable_export(page):
+def wait_airtable_export(page, reason):
     from playwright.sync_api import Error as PlaywrightError
 
     global current
@@ -341,7 +399,7 @@ def wait_airtable_export(page):
 
     page.on("download", receive_csv)
     with lock:
-        current = {"status": "aguardando_csv", "fonte": "Airtable"}
+        current = {"status": "aguardando_csv", "fonte": "Airtable", "mensagem": reason}
     try:
         while not downloads and not stop.is_set() and not page.is_closed():
             page.wait_for_timeout(400)
@@ -413,7 +471,7 @@ def run_job(contract=None, source=None, settings=None):
                     directory = Path(temp)
                     ciee = collect_backoffice(page, contract, directory)
                     stage = "Airtable"
-                    airtable = collect_airtable(page, directory, source_url)
+                    airtable = collect_airtable(page, directory, source_url, settings or {})
                 counts = aggregate(ciee, airtable, contract, settings or {})
                 record_event("concluido", counts=counts)
                 with lock:
