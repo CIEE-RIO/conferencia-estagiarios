@@ -102,7 +102,9 @@ def aggregate(ciee, airtable, contract, settings):
 
 def configuration(folder):
     try:
-        data = json.loads((folder / "firebase-web.local.json").read_text(encoding="utf-8-sig"))
+        local = folder / "firebase-web.local.json"
+        config_path = local if local.exists() else Path(__file__).with_name("firebase-web.json")
+        data = json.loads(config_path.read_text(encoding="utf-8-sig"))
         project = data["projectId"]
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,29}", project):
             return {}
