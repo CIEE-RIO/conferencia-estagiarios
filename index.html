@@ -264,12 +264,13 @@ function connectCollector(readSettings) {
   async function refresh() {
     try {
       const state = await api('status');
-      collect.disabled = starting || ['executando', 'validando'].includes(state.status);
+      collect.disabled = starting || ['executando', 'validando', 'aguardando_csv'].includes(state.status);
       validate.hidden = !state.fonte || !['validacao', 'erro'].includes(state.status);
       requiredSource = state.fonte;
       const labels = {
         pronto: 'Pronto para importar.',
         executando: 'Buscando os relatórios no Edge.',
+        aguardando_csv: 'No Airtable que está aberto no Edge, clique nos três pontos e em Export data as CSV. O coletor retoma assim que receber o arquivo.',
         validando: 'Conclua o login na janela do Edge, feche essa janela e clique em Importar dos sistemas.',
         validacao: state.fonte === 'Backoffice' ? 'Validação Microsoft necessária.' : 'Login do Airtable necessário.',
         erro: state.mensagem,
