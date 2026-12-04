@@ -293,8 +293,11 @@ function connectCollector(readSettings) {
     collect.disabled = true;
     showImportError('');
     try {
-      await api(path, data);
-      if (path === 'coletar') sourceStatus.textContent = 'Link salvo neste computador.';
+      const result = await api(path, data);
+      if (path === 'coletar' && data.airtableUrl === source.value.trim()) {
+        source.value = result.airtableUrl || data.airtableUrl;
+        sourceStatus.textContent = 'Link salvo neste computador.';
+      }
     } catch (error) {
       showImportError(error.message);
     } finally {
