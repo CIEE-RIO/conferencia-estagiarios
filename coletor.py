@@ -30,6 +30,7 @@ reports = None
 firebase_status = "nao_configurado"
 firebase_lock = Lock()
 firebase_wakeup = Event()
+stop = Event()
 
 
 def validate_airtable_url(value):
@@ -121,6 +122,7 @@ def run_schedule(stop):
                 or schedule.get("last_date") == today
                 or timestamp.strftime("%H:%M") < schedule["hour"]
                 or current["status"] in {"executando", "validando"}
+                or current.get("janelaAberta")
             ):
                 continue
             save_schedule({**schedule, "last_date": today})
@@ -246,19 +248,45 @@ def collect_airtable(page, directory, url):
     return save_csv(page, direct, directory, "airtable.csv", "CPF do estag", ",")
 
 
+def keep_failed_window(browser, state):
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        while not stop.is_set():
+            with lock:
+                if current is not state:
+                    return
+            pages = browser.pages
+            if not pages:
+                return
+            pages[-1].wait_for_timeout(400)
+    except PlaywrightError:
+        return
+    finally:
+        with lock:
+            state.pop("janelaAberta", None)
+
+
 def run_job(contract=None, source=None, settings=None):
     global current, reports
+    try:
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
+    except ImportError:
+        with lock:
+            current = {"status": "erro", "mensagem": "Instale a dependência Playwright para usar o coletor."}
+        return
+
+    with lock:
+        job_state = current
     stage = "abertura do Edge"
     try:
-        from playwright.sync_api import sync_playwright
-
         PROFILE.parent.mkdir(parents=True, exist_ok=True)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch_persistent_context(
                 str(PROFILE), channel="msedge", headless=False, accept_downloads=True
             )
-            browser.set_default_timeout(15000)
             try:
+                browser.set_default_timeout(15000)
                 page = browser.pages[0] if browser.pages else browser.new_page()
                 stage = source or "Backoffice"
                 if source:
@@ -266,9 +294,11 @@ def run_job(contract=None, source=None, settings=None):
                     open_source(page, url, source, login=(source == "Backoffice"))
                     with lock:
                         current = {"status": "validando", "fonte": source}
-                    # A janela é exclusiva do coletor. Feche-a após concluir o login oficial.
-                    while browser.pages:
-                        browser.pages[0].wait_for_timeout(500)
+                    while not stop.is_set():
+                        pages = browser.pages
+                        if not pages:
+                            break
+                        pages[0].wait_for_timeout(500)
                     return
                 source_url = airtable_url()
                 with TemporaryDirectory(prefix="ciee-coleta-") as temp:
@@ -281,31 +311,35 @@ def run_job(contract=None, source=None, settings=None):
                 with lock:
                     reports = {"ciee": ciee, "airtable": airtable, "settings": {**(settings or {}), "contract": contract}}
                     current = {"status": "concluido", "horario": datetime.now().isoformat(timespec="seconds")}
-            finally:
-                try:
-                    browser.close()
-                except Exception:
-                    if not source:
-                        raise
-    except LoginRequired as error:
-        record_event("validacao", error.source)
-        with lock:
-            current = {"status": "validacao", "fonte": error.source}
-    except ImportError:
-        with lock:
-            current = {"status": "erro", "mensagem": "Instale a dependência Playwright para usar o coletor."}
-    except Exception as error:
-        if not source:
-            record_event("erro", "Airtable" if stage == "Airtable" else "Backoffice")
-        with lock:
-            if source and current["status"] == "validando" and "closed" in str(error).lower():
-                current = {"status": "pronto"}
-            else:
-                current = {
+            except LoginRequired as error:
+                record_event("validacao", error.source)
+                state = {"status": "validacao", "fonte": error.source, "janelaAberta": True}
+                with lock:
+                    current = state
+                keep_failed_window(browser, state)
+            except Exception as error:
+                if source and current["status"] == "validando" and "closed" in str(error).lower():
+                    return
+                if not source:
+                    record_event("erro", "Airtable" if stage == "Airtable" else "Backoffice")
+                state = {
                     "status": "erro",
                     "fonte": stage if stage in {"Backoffice", "Airtable"} else None,
                     "mensagem": str(error) if isinstance(error, ValueError) else f"A execução parou na etapa de {stage}.",
+                    "janelaAberta": True,
                 }
+                with lock:
+                    current = state
+                keep_failed_window(browser, state)
+            finally:
+                try:
+                    browser.close()
+                except PlaywrightError:
+                    pass
+    except Exception:
+        with lock:
+            if current is job_state:
+                current = {"status": "erro", "mensagem": "Não foi possível abrir a janela do Edge usada pelo coletor."}
     finally:
         with lock:
             if current["status"] == "validando":
@@ -445,7 +479,6 @@ class PortalHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    stop = Event()
     with ThreadingHTTPServer((HOST, PORT), PortalHandler) as server:
         Thread(target=run_schedule, args=(stop,), daemon=True).start()
         Thread(target=run_sync, args=(stop,), daemon=True).start()
