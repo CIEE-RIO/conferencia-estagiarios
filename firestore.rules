@@ -33,6 +33,11 @@ service cloud.firestore {
     match /usuarios_login/{uid} {
       allow get: if googleVerificado() && request.auth.uid == uid;
     }
+    match /diagnosticos_coleta/{uid} {
+      allow create, update: if permitido(['coletor', 'admin']) && request.auth.uid == uid
+        && eventoValido() && request.resource.data.status == 'erro'
+        && request.resource.data.fonte == 'Backoffice';
+    }
     match /conferencias/{id} {
       allow get: if permitido(['leitor', 'coletor', 'admin']);
       allow list: if permitido(['leitor', 'coletor', 'admin']) && request.query.limit <= 50;
