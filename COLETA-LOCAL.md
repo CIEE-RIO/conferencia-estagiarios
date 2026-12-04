@@ -10,6 +10,8 @@ A conferência manual no GitHub Pages processa os CSVs no navegador. O download 
 4. Clique em **Importar dos sistemas** para salvar o link e iniciar a coleta. Se houver uma validação, clique em **Abrir login oficial**, conclua a autenticação no Edge, feche essa janela e repita a importação.
 5. Depois do primeiro teste, salve o horário. O coletor precisa ficar aberto e o Windows ligado e conectado. Se o coletor abrir depois do horário, ele ainda tenta rodar uma vez naquele dia. A hora é a hora local do Windows.
 
+Ao concluir a conferência, clique em **Baixar relatório Excel** no resultado. O arquivo tem abas de resumo, registros em comum, divergências por sistema e duplicados. O navegador salva o Excel no computador.
+
 Se aparecer a orientação de exportação manual, volte ao Airtable aberto pelo coletor. Confira os filtros **Status** e **Cliente**. Clique nos três pontos e em **Export data as CSV**. Se o Edge perguntar o que fazer com o arquivo, clique em **Salvar**. O painel retoma a conferência ao receber o CSV.
 
 O coletor confere os filtros **Status** e **Cliente** da tela **Estagiários** antes de exportar. Quando a seleção existente é diferente ou não pode ser confirmada, o painel pede o ajuste na janela do Airtable. A conferência reaplica os filtros configurados sobre o CSV recebido. Os arquivos temporários são descartados depois da coleta. Os detalhes do cruzamento ficam disponíveis apenas durante a execução do programa local.
