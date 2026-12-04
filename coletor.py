@@ -257,26 +257,61 @@ def collect_backoffice(page, contract, directory):
         return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
 
 
+def airtable_filter_selection(chip):
+    return chip.evaluate(
+        r"""el => {
+            const control = el.closest('button, [role=button], [aria-haspopup]') || el;
+            return [control.getAttribute('aria-label'), control.innerText]
+                .filter(Boolean).map(text => text.replace(/[×✕✖]/g, '').trim().replace(/\s+/g, ' '));
+        }"""
+    )
+
+
+def airtable_filter_options(page, anchor, wanted):
+    controls = page.locator('input[type="checkbox"]:visible, [role="checkbox"]:visible, [role="option"]:visible')
+    matches = controls.evaluate_all(
+        r"""(items, {anchor, wanted}) => {
+            if (!anchor) return {target: -1, other: []};
+            const normalize = text => text.trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
+            const result = {target: -1, other: [], selected: false};
+            items.forEach((item, index) => {
+                const box = item.getBoundingClientRect();
+                if (box.left < anchor.x - 24 || box.left > anchor.x + 230
+                    || box.top < anchor.y + anchor.height - 3 || box.top > anchor.y + anchor.height + 360) return;
+                const wrapper = item.closest('label, [role="option"], [role="checkbox"]') || item.parentElement;
+                const name = item.getAttribute('aria-label') || (item.labels?.length && item.labels[0].innerText)
+                    || wrapper.getAttribute('aria-label') || wrapper.innerText || '';
+                const selected = item.checked === true || item.getAttribute('aria-checked') === 'true'
+                    || item.getAttribute('aria-selected') === 'true' || item.dataset.state === 'checked';
+                if (normalize(name) === normalize(wanted)) {
+                    result.target = index;
+                    result.selected = selected;
+                } else if (selected && name.trim()) {
+                    result.other.push(index);
+                }
+            });
+            return result;
+        }""",
+        {"anchor": anchor, "wanted": wanted},
+    )
+    return controls, matches
+
+
 def apply_airtable_filter(page, label, wanted):
-    wanted = wanted.strip()
+    wanted = " ".join(wanted.split())
     if not wanted:
         return
 
-    chip_name = re.compile(rf"^{re.escape(label)}(?:\s+(?:is|é)\b.*)?$", re.I | re.S)
+    chip_name = re.compile(rf"^{re.escape(label)}(?:\s+(?:is|é|está|=|:)\b.*)?$", re.I | re.S)
     chip = page.get_by_role("button", name=chip_name).or_(page.get_by_text(chip_name)).filter(visible=True).first
     expected = re.compile(
-        rf"^{re.escape(label)}\s+(?:is|é)\s+{re.escape(wanted)}$", re.I
+        rf"^{re.escape(label)}\s*(?:(?:is|é|está|=|:)\s*)?{re.escape(wanted)}$", re.I
     )
     with source_step(page, "Airtable", f"aplicar o filtro {label}"):
         wait_for_view(page, chip, "Airtable")
-        selection = chip.evaluate(
-            r"""el => (el.closest('button, [role=button], [aria-haspopup]') || el)
-                .innerText.trim().replace(/\s+/g, ' ')"""
-        )
-        if expected.fullmatch(selection):
+        selection = airtable_filter_selection(chip)
+        if any(expected.fullmatch(text) for text in selection):
             return
-        if selection.casefold() not in {label.casefold(), f"{label} is".casefold(), f"{label} é".casefold()}:
-            raise ValueError(f"Airtable: ajuste o filtro {label} para a opção configurada no painel.")
 
         chip.click()
         anchor = chip.bounding_box()
@@ -285,11 +320,14 @@ def apply_airtable_filter(page, label, wanted):
             if search.is_visible():
                 search.fill(wanted)
 
-        option = page.get_by_role("checkbox", name=wanted, exact=True).or_(
-            page.get_by_role("option", name=wanted, exact=True)
-        ).or_(page.get_by_text(wanted, exact=True)).filter(visible=True)
-        for _ in range(20):
-            position = option.evaluate_all(
+        option_text = page.get_by_text(wanted, exact=True).filter(visible=True)
+        for _ in range(22):
+            controls, options = airtable_filter_options(page, anchor, wanted)
+            if options["target"] >= 0:
+                if not options["selected"]:
+                    controls.nth(options["target"]).click()
+                break
+            position = option_text.evaluate_all(
                 """(items, anchor) => {
                     if (!anchor) return -1;
                     return items.findIndex(element => {
@@ -302,15 +340,27 @@ def apply_airtable_filter(page, label, wanted):
                 anchor,
             )
             if position >= 0:
-                option.nth(position).click()
+                option_text.nth(position).click()
                 break
             page.wait_for_timeout(300)
         else:
             raise ValueError(f"Airtable: não encontrei a opção configurada no filtro {label}.")
 
+        if label == "Cliente" and search.is_visible():
+            search.fill("")
+        # A seleção pode reorganizar as opções. Releia os controles após cada mudança.
+        for _ in range(15):
+            if any(expected.fullmatch(text) for text in airtable_filter_selection(chip)):
+                page.keyboard.press("Escape")
+                return
+            controls, options = airtable_filter_options(page, anchor, wanted)
+            if options["other"]:
+                controls.nth(options["other"][0]).click()
+            else:
+                page.wait_for_timeout(300)
         page.keyboard.press("Escape")
-        confirmed = page.get_by_role("button", name=expected).or_(page.get_by_text(expected)).filter(visible=True).first
-        wait_for_view(page, confirmed, "Airtable", timeout=8000)
+        if not any(expected.fullmatch(text) for text in airtable_filter_selection(chip)):
+            raise ValueError(f"Airtable: não consegui confirmar o filtro {label} antes de exportar.")
 
 
 def collect_airtable(page, directory, url, settings):
@@ -355,7 +405,8 @@ def airtable_export_control(page):
                 more.click()
             else:
                 controls = page.locator(
-                    'button:visible, [role=button]:visible, [aria-haspopup=menu]:visible, [tabindex="0"]:visible'
+                    'button:visible, [role=button]:visible, [aria-haspopup=menu]:visible, '
+                    '[tabindex="0"]:visible, svg:visible'
                 )
                 index = controls.evaluate_all(
                     r"""(items, sort) => {
@@ -366,7 +417,8 @@ def airtable_export_control(page):
                             const box = item.getBoundingClientRect();
                             const label = (item.getAttribute('aria-label') || item.title || item.textContent).trim();
                             const isMenu = /^(more( options| actions)?|page (menu|options|actions)|mais( opções| ações)?|…|\.\.\.)$/i.test(label);
-                            const iconOnly = !label && (item.querySelector('svg') || item.hasAttribute('aria-haspopup'));
+                            const iconOnly = !label && (item.matches('svg') || item.querySelector('svg')
+                                || item.hasAttribute('aria-haspopup'));
                             if (box.width > 0 && box.height > 0 && (isMenu || iconOnly)
                                 && Math.abs(box.y + box.height / 2 - midY) <= 15
                                 && box.x > rightmost && box.x - sort.x < 640) {
