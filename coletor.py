@@ -281,11 +281,15 @@ def airtable_export_control(page):
         r"^(More(?: (?:options|actions|page actions))?|Page (?:options|actions|menu)|"
         r"Mais(?: (?:opções|ações))?|(?:Opções|Ações|Menu) da página|\.\.\.|…)$", re.I
     )).filter(visible=True)
-    sort = page.get_by_text(re.compile(r"^(Sort|Ordenar|Classificar)$", re.I)).filter(visible=True).first
+    sort_label = re.compile(r"^(Sort|Ordenar|Classificar)(?:\s*[0-9]+)?$", re.I)
+    group_label = re.compile(r"^(Group|Agrupar)(?:\s*[0-9]+)?$", re.I)
+    sort = page.get_by_role("button", name=sort_label).or_(page.get_by_text(sort_label)).filter(visible=True).first
+    group = page.get_by_role("button", name=group_label).or_(page.get_by_text(group_label)).filter(visible=True).first
+    toolbar = sort.or_(group).first
     with source_step(page, "Airtable", "abrir o menu de três pontos da barra de ferramentas"):
-        wait_for_view(page, export.or_(sort).first, "Airtable")
+        wait_for_view(page, export.or_(toolbar).first, "Airtable")
         if not export.is_visible():
-            anchor = sort.bounding_box()
+            anchor = (sort if sort.is_visible() else group).bounding_box()
             named = more.bounding_box() if more.count() == 1 else None
             if anchor and named and named["x"] > anchor["x"] + anchor["width"] and abs(
                 named["y"] + named["height"] / 2 - anchor["y"] - anchor["height"] / 2
