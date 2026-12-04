@@ -273,7 +273,7 @@ function connectCollector(readSettings) {
       requiredSource = state.fonte;
       const labels = {
         pronto: 'Pronto para importar.',
-        executando: 'Buscando os relatórios no Edge.',
+        executando: state.mensagem || 'Buscando os relatórios no Edge.',
         aguardando_csv: (state.mensagem ? state.mensagem + ' ' : '') +
           'No Airtable aberto no Edge, confira Status e Cliente. Clique nos três pontos e em Export data as CSV. Se o Edge pedir, clique em Salvar.',
         validando: 'Conclua o login na janela do Edge, feche essa janela e clique em Importar dos sistemas.',
