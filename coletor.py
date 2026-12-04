@@ -398,6 +398,15 @@ class PortalHandler(BaseHTTPRequestHandler):
             if current["status"] in {"executando", "validando"}:
                 self.reply(409, {"mensagem": "Já existe uma operação no coletor."})
                 return
+            if self.path == "/api/coletar" and "airtableUrl" in data:
+                try:
+                    save_airtable_url(data["airtableUrl"])
+                except ValueError as error:
+                    self.reply(400, {"mensagem": str(error)})
+                    return
+                except OSError:
+                    self.reply(500, {"mensagem": "O Windows não permitiu salvar o link do Airtable."})
+                    return
             current, reports = {"status": "executando"}, None
         pool.submit(run_job, contract, source, settings)
         self.reply(202, {"status": "executando"})
