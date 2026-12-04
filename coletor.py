@@ -369,6 +369,7 @@ def apply_airtable_filter(page, label, wanted):
 
 
 def collect_airtable(page, directory, url, settings):
+    global current
     with source_step(page, "Airtable", "abrir a página Estagiários"):
         open_source(page, url, "Airtable", login=False)
         if login_view(page, "Airtable"):
@@ -377,6 +378,8 @@ def collect_airtable(page, directory, url, settings):
     try:
         apply_airtable_filter(page, "Status", settings.get("status", ""))
         apply_airtable_filter(page, "Cliente", settings.get("client", ""))
+        with lock:
+            current = {"status": "executando", "mensagem": "Filtros do Airtable conferidos. Abrindo o menu de exportação."}
         export = airtable_export_control(page)
         with source_step(page, "Airtable", "baixar o CSV"):
             download = download_from(page, export)
@@ -390,54 +393,47 @@ def airtable_export_control(page):
     export = page.get_by_text(re.compile(
         r"^(Export data as CSV|Download data|Exportar dados como CSV|Baixar dados)$", re.I
     )).filter(visible=True).first
-    more = page.get_by_role("button", name=re.compile(
-        r"^(More(?: (?:options|actions|page actions))?|Page (?:options|actions|menu)|"
-        r"Mais(?: (?:opções|ações))?|(?:Opções|Ações|Menu) da página|\.\.\.|…)$", re.I
-    )).filter(visible=True)
-    sort_label = re.compile(r"^(Sort|Ordenar|Classificar)(?:\s*[0-9]+)?$", re.I)
-    group_label = re.compile(r"^(Group|Agrupar)(?:\s*[0-9]+)?$", re.I)
-    sort = page.get_by_role("button", name=sort_label).or_(page.get_by_text(sort_label)).filter(visible=True).first
-    group = page.get_by_role("button", name=group_label).or_(page.get_by_text(group_label)).filter(visible=True).first
-    toolbar = sort.or_(group).first
-    with source_step(page, "Airtable", "abrir o menu de três pontos da barra de ferramentas"):
-        wait_for_view(page, export.or_(toolbar).first, "Airtable")
+    grid = page.get_by_text(re.compile(r"^(Grid|Grade)$", re.I)).filter(visible=True).first
+    sort = page.get_by_text(re.compile(r"^(Sort|Ordenar|Classificar)(?:\s*[0-9]+)?$", re.I)).filter(visible=True).first
+    with source_step(page, "Airtable", "abrir o menu à direita da lupa"):
+        wait_for_view(page, export.or_(grid).or_(sort).first, "Airtable")
         if not export.is_visible():
-            anchor = (sort if sort.is_visible() else group).bounding_box()
-            named = more.bounding_box() if more.count() == 1 else None
-            if anchor and named and named["x"] > anchor["x"] + anchor["width"] and abs(
-                named["y"] + named["height"] / 2 - anchor["y"] - anchor["height"] / 2
-            ) <= 15:
-                more.click()
-            else:
-                controls = page.locator(
-                    'button:visible, [role=button]:visible, [aria-haspopup=menu]:visible, '
-                    '[tabindex="0"]:visible, svg:visible'
-                )
-                index = controls.evaluate_all(
-                    r"""(items, sort) => {
-                        let position = -1;
-                        let rightmost = sort.x + sort.width;
-                        const midY = sort.y + sort.height / 2;
-                        items.forEach((item, index) => {
-                            const box = item.getBoundingClientRect();
-                            const label = (item.getAttribute('aria-label') || item.title || item.textContent).trim();
-                            const isMenu = /^(more( options| actions)?|page (menu|options|actions)|mais( opções| ações)?|…|\.\.\.)$/i.test(label);
-                            const iconOnly = !label && (item.matches('svg') || item.querySelector('svg')
-                                || item.hasAttribute('aria-haspopup'));
-                            if (box.width > 0 && box.height > 0 && (isMenu || iconOnly)
-                                && Math.abs(box.y + box.height / 2 - midY) <= 15
-                                && box.x > rightmost && box.x - sort.x < 640) {
-                                position = index;
-                                rightmost = box.x;
-                            }
-                        });
-                        return position;
-                    }""",
-                    anchor,
-                ) if anchor else -1
-                if index < 0:
-                    raise ValueError("Airtable: não encontrei o menu de três pontos ao lado dos filtros.")
-                controls.nth(index).click()
+            anchor = (grid if grid.is_visible() else sort).bounding_box()
+            position = page.evaluate(
+                r"""anchor => {
+                    if (!anchor) return null;
+                    const y = anchor.y + anchor.height / 2;
+                    const xMin = anchor.x + anchor.width;
+                    const xMax = document.documentElement.clientWidth - 8;
+                    const buttons = 'button,[role=button],[aria-haspopup],[tabindex]';
+                    const menuLabel = /(?:ellips|dots|more|menu|mais opç|ações da página|\.{2,3}|…)/i;
+                    let rightmost = null;
+                    for (let x = xMax; x > xMin; x -= 4) {
+                        for (const node of document.elementsFromPoint(x, y)) {
+                            const control = node.closest(buttons) ||
+                                (getComputedStyle(node).cursor === 'pointer' ? node.closest('div,span,svg') : null);
+                            if (!control || control.matches(':disabled,[aria-disabled=true]')) continue;
+                            const box = control.getBoundingClientRect();
+                            if (box.left < xMin || box.width < 10 || box.width > 64 || box.height < 10
+                                || box.height > 58 || Math.abs(box.top + box.height / 2 - y) > 16) continue;
+                            const label = [
+                                control.getAttribute('aria-label'), control.getAttribute('title'),
+                                control.getAttribute('data-testid'), control.textContent,
+                                node.getAttribute('data-icon'), node.getAttribute('data-testid')
+                            ].filter(Boolean).join(' ').trim();
+                            if (/search|pesquis|busca/i.test(label)) continue;
+                            const center = {x: box.left + box.width / 2, y: box.top + box.height / 2};
+                            if (menuLabel.test(label)) return center;
+                            if (!rightmost) rightmost = center;
+                        }
+                    }
+                    return rightmost;
+                }""",
+                anchor,
+            )
+            if not position:
+                raise ValueError("Airtable: não encontrei o menu à direita da lupa.")
+            page.mouse.click(position["x"], position["y"])
 
     with source_step(page, "Airtable", "localizar Export data as CSV"):
         wait_for_view(page, export, "Airtable")
