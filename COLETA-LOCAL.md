@@ -1,12 +1,28 @@
-# Coleta local no Windows
+# Coleta e sincronização local
 
-A conferência com CSVs funciona abrindo o `index.html`. Para buscar os relatórios pelo Edge, baixe também o `coletor.py` e mantenha os dois arquivos na mesma pasta. A coleta depende de um teste com acesso autenticado ao Backoffice e ao Airtable.
+A conferência manual no GitHub Pages processa os CSVs no navegador. O download autenticado roda no Windows, em um perfil separado do Edge. O coletor envia ao Firebase somente horário, status e contagens agregadas.
 
-1. Com Python e Microsoft Edge instalados, abra o terminal nessa pasta e execute `py -m pip install --user playwright`.
-2. Execute `py coletor.py`. O painel abre em `http://127.0.0.1:8765`.
-3. Clique em **Importar dos sistemas**. Se o painel pedir login, clique em **Abrir login oficial**, valide na janela do Edge e feche essa janela. Depois, clique novamente em **Importar dos sistemas**.
-4. Depois de testar a importação, escolha um horário e clique em **Salvar agendamento**. Mantenha o coletor aberto e o Windows ligado e conectado à internet durante a execução. Se o horário passar com o coletor desligado, ele tenta executar uma vez quando for aberto no mesmo dia.
+## Executar no Windows
 
-O primeiro login é feito no perfil separado do Edge que o coletor abre. Os downloads ficam temporariamente no computador, e o painel usa a última coleta disponível enquanto o programa estiver aberto.
+1. Baixe o projeto e instale Python e Edge. No terminal da pasta, execute `py -m pip install --user playwright keyring`.
+2. Em `%LOCALAPPDATA%\CIEE-Conferencia`, crie `coletor.local.json` com o conteúdo abaixo. Substitua o exemplo pelo link da página **Estagiários** fornecido pela equipe.
 
-O coletor do Airtable exporta a seleção atual da tela **Estagiários**. Os filtros no painel são aplicados sobre o CSV exportado. Para comparar outro cliente, ajuste também a seleção na tela do Airtable antes de importar.
+   ```json
+   {"airtableUrl": "https://airtable.com/appEXEMPLO/pagEXEMPLO"}
+   ```
+
+3. Execute `py coletor.py` e informe o número do contrato e os filtros em **Configuração dos relatórios**.
+4. Clique em **Importar dos sistemas**. Se houver uma validação, clique em **Abrir login oficial**, conclua a autenticação no Edge, feche essa janela e repita a importação.
+5. Depois do primeiro teste, salve o horário. O coletor precisa ficar aberto e o Windows ligado e conectado. Se o coletor abrir depois do horário, ele ainda tenta rodar uma vez naquele dia. A hora é a hora local do Windows.
+
+O Airtable exporta a seleção atual da tela **Estagiários**. Para trocar de cliente, ajuste a seleção na origem e os filtros no portal. Os arquivos temporários são descartados depois da coleta. Os detalhes do cruzamento ficam disponíveis apenas durante a execução do programa local.
+
+## Ativar o Firebase em um projeto separado
+
+1. Crie o projeto, registre um aplicativo Web, habilite **Authentication → Google** e crie o Firestore em modo de produção. Autorize `localhost` no Authentication para o coletor, além do domínio da publicação que usará o histórico.
+2. Copie apenas o objeto de configuração Web para `%LOCALAPPDATA%\CIEE-Conferencia\firebase-web.local.json`. Mantenha o `authDomain` padrão do projeto. A configuração Web também pode ser servida como `firebase-web.json` junto à página do histórico. Ela contém identificadores do aplicativo, nunca chaves administrativas.
+3. Confirme o ID do projeto novo antes de implantar. Na pasta do projeto, execute `firebase deploy --only firestore:rules --project ID-DO-NOVO-PROJETO` com a CLI autenticada para esse projeto.
+4. Depois que um usuário entrar com Google pela primeira vez, copie o UID exibido em **Authentication → Users**. No Firestore Console, crie o documento `usuarios_login/<UID>` com `ativo` do tipo booleano igual a `true` e `perfil` do tipo string igual a `leitor`, `coletor` ou `admin`. Para revogar acesso, altere `ativo` para `false` no Firebase.
+5. No painel local, entre com a conta Google de perfil `coletor` ou `admin` e clique em **Autorizar a sincronização neste Windows**. A autorização fica no cofre de credenciais do Windows. Para invalidar uma sessão, revogue o acesso do perfil ou as sessões do usuário no Firebase.
+
+A fila local guarda apenas resumos e eventos pendentes. A sincronização reenvia documentos com o mesmo identificador em caso de falha temporária. A conta Firebase do coletor é avaliada pelas regras do Firestore em cada envio.
