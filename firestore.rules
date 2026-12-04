@@ -35,8 +35,12 @@ service cloud.firestore {
     }
     match /diagnosticos_coleta/{uid} {
       allow create, update: if permitido(['coletor', 'admin']) && request.auth.uid == uid
-        && eventoValido() && request.resource.data.status == 'erro'
-        && request.resource.data.fonte == 'Backoffice';
+        && eventoValido() && request.resource.data.status == 'concluido'
+        && request.resource.data.emComum == 0 && request.resource.data.soBackoffice == 0
+        && request.resource.data.soAirtable == 0 && request.resource.data.excluidosPorUf == 0
+        && request.resource.data.semUf == 0 && request.resource.data.pendencias == 0
+        && request.resource.data.duplicadosBackoffice == 0
+        && request.resource.data.duplicadosAirtable == 0;
     }
     match /conferencias/{id} {
       allow get: if permitido(['leitor', 'coletor', 'admin']);
