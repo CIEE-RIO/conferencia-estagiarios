@@ -17,14 +17,22 @@ SETTINGS = {"status", "client", "company", "firstDate", "lastDate", "states"}
 SERVICE = "CIEE-Conferencia-Firebase"
 
 
-def parse_csv(text, delimiter, required):
-    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff"), newline=""), delimiter=delimiter, strict=True)
-    if not required.issubset(reader.fieldnames or []):
-        raise ValueError("Colunas esperadas ausentes.")
-    for row in reader:
-        if None in row or any(value is None for value in row.values()):
-            raise ValueError("Linha CSV incompleta.")
-        yield {name: value.strip() for name, value in row.items()}
+def parse_csv(text, delimiter, required, source):
+    reader = csv.reader(io.StringIO(text.lstrip("\ufeff"), newline=""), delimiter=delimiter, strict=True)
+    try:
+        headers = next(([name.strip() for name in row] for row in reader if any(x.strip() for x in row)), [])
+        missing = required.difference(headers)
+        if missing:
+            raise ValueError(f"{source}: colunas esperadas ausentes no CSV ({', '.join(sorted(missing))}).")
+        rightmost_required = max((headers.index(column) for column in required), default=-1)
+        for values in reader:
+            if not any(value.strip() for value in values):
+                continue
+            if len(values) <= rightmost_required or any(value.strip() for value in values[len(headers):]):
+                raise ValueError(f"{source}: a linha {reader.line_num} do CSV tem colunas inconsistentes.")
+            yield {name: values[i].strip() if i < len(values) else "" for i, name in enumerate(headers)}
+    except csv.Error as error:
+        raise ValueError(f"{source}: o formato do CSV está inválido próximo à linha {reader.line_num}.") from error
 
 
 def cpf(value):
@@ -67,7 +75,7 @@ def aggregate(ciee, airtable, contract, settings):
 
     counts_ciee, counts_air = Counter(), Counter()
     pending = excluded = unknown = 0
-    for row in parse_csv(ciee, ";", {"CONTRATO_EMPRESA", "CPF_ESTUDANTE"}):
+    for row in parse_csv(ciee, ";", {"CONTRATO_EMPRESA", "CPF_ESTUDANTE"}, "Backoffice CIEE"):
         if row["CONTRATO_EMPRESA"] != contract:
             raise ValueError("Contrato diferente do configurado.")
         key = cpf(row["CPF_ESTUDANTE"])
@@ -75,7 +83,7 @@ def aggregate(ciee, airtable, contract, settings):
             counts_ciee[key] += 1
         else:
             pending += 1
-    for row in parse_csv(airtable, ",", {CITY, "CPF do estag", *(column for column, _, _ in filters)}):
+    for row in parse_csv(airtable, ",", {CITY, "CPF do estag", *(column for column, _, _ in filters)}, "Airtable"):
         if any(convert(row[column]).lower() != value for column, value, convert in filters):
             continue
         state = re.search(r"\(([A-Z]{2})\)$", row[CITY].upper())
