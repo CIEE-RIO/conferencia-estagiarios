@@ -12,7 +12,7 @@ A conferência manual no GitHub Pages processa os CSVs no navegador. O download 
 
 Se aparecer a orientação de exportação manual, volte ao Airtable aberto pelo coletor. Confira os filtros **Status** e **Cliente**. Clique nos três pontos e em **Export data as CSV**. Se o Edge perguntar o que fazer com o arquivo, clique em **Salvar**. O painel retoma a conferência ao receber o CSV.
 
-O Airtable exporta a seleção atual da tela **Estagiários**. Para trocar de cliente, ajuste a seleção na origem e os filtros no portal. Os arquivos temporários são descartados depois da coleta. Os detalhes do cruzamento ficam disponíveis apenas durante a execução do programa local.
+O coletor confere os filtros **Status** e **Cliente** da tela **Estagiários** antes de exportar. Quando a seleção existente é diferente ou não pode ser confirmada, o painel pede o ajuste na janela do Airtable. A conferência reaplica os filtros configurados sobre o CSV recebido. Os arquivos temporários são descartados depois da coleta. Os detalhes do cruzamento ficam disponíveis apenas durante a execução do programa local.
 
 ## Autorizar o coletor no Firebase
 
