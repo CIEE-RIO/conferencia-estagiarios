@@ -70,6 +70,8 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <button id="firebase-login" type="button">Entrar com Google</button>
 <button id="firebase-logout" type="button" class="secondary" hidden>Sair do histórico</button>
 <button id="firebase-enable" type="button" class="secondary" hidden>Autorizar a sincronização neste Windows</button>
+<button id="firebase-test" type="button" class="secondary" hidden>Testar gravação no Firebase</button>
+<p id="firebase-test-status" role="status"></p>
 <div id="firebase-history"></div>
 </section>
 <section id="results" hidden aria-live="polite">
@@ -368,6 +370,8 @@ const login = document.querySelector('#firebase-login');
 const logout = document.querySelector('#firebase-logout');
 const enable = document.querySelector('#firebase-enable');
 const history = document.querySelector('#firebase-history');
+const test = document.querySelector('#firebase-test');
+const testStatus = document.querySelector('#firebase-test-status');
 
 async function startFirebase() {
   const source = local ? '/api/firebase' : './firebase-web.json';
@@ -437,6 +441,8 @@ async function startFirebase() {
     login.hidden = Boolean(user);
     logout.hidden = !user;
     enable.hidden = true;
+    test.hidden = true;
+    testStatus.textContent = '';
     historyError = false;
     message.textContent = user ? 'Verificando acesso.' : 'Entre com uma conta Google autorizada.';
     if (!user) return;
@@ -447,7 +453,10 @@ async function startFirebase() {
         message.textContent = 'Seu usuário ainda não tem acesso ao histórico.';
         return;
       }
-      if (local && ['coletor', 'admin'].includes(profile.data().perfil)) enable.hidden = false;
+      if (['coletor', 'admin'].includes(profile.data().perfil)) {
+        test.hidden = false;
+        if (local) enable.hidden = false;
+      }
       message.textContent = 'Acesso autorizado.';
       const query = firestore.query(firestore.collection(db, 'conferencias'),
         firestore.orderBy('horario', 'desc'), firestore.limit(20));
@@ -469,6 +478,35 @@ async function startFirebase() {
     }
   };
   logout.onclick = () => authSDK.signOut(auth);
+  test.onclick = async () => {
+    const user = auth.currentUser;
+    if (!user || test.hidden) return;
+    test.disabled = true;
+    testStatus.textContent = 'Testando a gravação no Firebase.';
+    try {
+      const request = await fetch(
+        'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(config.projectId) +
+        '/databases/(default)/documents/diagnosticos_coleta/' + encodeURIComponent(user.uid),
+        {
+          method: 'PATCH',
+          headers: { Authorization: 'Bearer ' + await user.getIdToken(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: {
+            uid: { stringValue: user.uid },
+            horario: { timestampValue: new Date().toISOString() },
+            status: { stringValue: 'erro' },
+            fonte: { stringValue: 'Backoffice' },
+          } }),
+        },
+      );
+      testStatus.textContent = request.ok
+        ? 'Gravação de diagnóstico confirmada. O histórico de conferências não foi alterado.'
+        : 'O Firebase recusou a gravação de diagnóstico (' + request.status + ').';
+    } catch {
+      testStatus.textContent = 'Não foi possível chegar ao Firebase para testar a gravação.';
+    } finally {
+      test.disabled = false;
+    }
+  };
   if (local) {
     enable.onclick = async () => {
       const user = auth.currentUser;
