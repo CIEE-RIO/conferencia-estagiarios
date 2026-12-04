@@ -1,0 +1,308 @@
+"""Painel local e coletor de CSVs do Backoffice CIEE e Airtable."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+from urllib.parse import urlsplit
+import csv
+import json
+import os
+import re
+import webbrowser
+
+BACKOFFICE = "https://web.ciee.org.br/login/backoffice"
+AIRTABLE = "https://airtable.com/app5roNP4k9o3RfaE/pag3HzRDaDEtEJBTp"
+SCHEDULE_FILE_NAME = "agenda.json"
+APP = Path(__file__).with_name("index.html")
+PROFILE = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "CIEE-Conferencia" / "Edge"
+HOST = "127.0.0.1"
+PORT = 8765
+ORIGIN = f"http://{HOST}:{PORT}"
+pool = ThreadPoolExecutor(max_workers=1)
+lock = Lock()
+current = {"status": "pronto"}
+reports = None
+
+
+class LoginRequired(Exception):
+    def __init__(self, source):
+        self.source = source
+
+
+def load_schedule():
+    try:
+        return json.loads((PROFILE.parent / SCHEDULE_FILE_NAME).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_schedule(data):
+    PROFILE.parent.mkdir(parents=True, exist_ok=True)
+    path = PROFILE.parent / SCHEDULE_FILE_NAME
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data), encoding="utf-8")
+    temp.replace(path)
+
+
+def run_schedule(stop):
+    global current, reports
+    while not stop.wait(10):
+        timestamp = datetime.now()
+        today = timestamp.date().isoformat()
+        with lock:
+            schedule = load_schedule()
+            if (
+                not schedule.get("hour")
+                or schedule.get("last_date") == today
+                or timestamp.strftime("%H:%M") < schedule["hour"]
+                or current["status"] in {"executando", "validando"}
+            ):
+                continue
+            save_schedule({**schedule, "last_date": today})
+            current, reports = {"status": "executando"}, None
+        pool.submit(run_job, schedule["contract"])
+
+
+def open_source(page, url, source, login):
+    page.goto(url, wait_until="domcontentloaded")
+    if source == "Backoffice":
+        rj = page.get_by_role("button", name="RJ", exact=True)
+        if login:
+            rj.click(timeout=20000)
+    return page
+
+
+def wait_for_view(page, element, source, timeout=20000):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        element.wait_for(state="visible", timeout=timeout)
+    except PlaywrightTimeout as error:
+        domain = urlsplit(page.url).hostname or ""
+        textboxes = page.get_by_role("textbox", name=re.compile(r"email|e-mail|username", re.I))
+        if domain in {"login.microsoftonline.com", "login.live.com"} or (
+            source == "Airtable" and (
+                "login" in urlsplit(page.url).path or textboxes.count()
+            )
+        ) or (
+            source == "Backoffice" and page.get_by_role("button", name="RJ", exact=True).is_visible()
+        ):
+            raise LoginRequired(source) from error
+        raise
+
+
+def save_csv(page, button, directory, filename, expected_column, delimiter):
+    with page.expect_download(timeout=60000) as event:
+        button.click(timeout=20000)
+    download = event.value
+    path = directory / filename
+    download.save_as(path)
+    text = path.read_text(encoding="utf-8-sig")
+    headers = next(csv.reader(text.splitlines()[:1], delimiter=delimiter), [])
+    if expected_column not in headers:
+        raise ValueError(f"O arquivo de {filename} veio sem a coluna {expected_column}.")
+    return text
+
+
+def collect_backoffice(page, contract, directory):
+    open_source(page, BACKOFFICE, "Backoffice", login=False)
+    rj = page.get_by_role("button", name="RJ", exact=True)
+    menu = page.get_by_text("Empresas", exact=True)
+    menu.or_(rj).first.wait_for(timeout=20000)
+    if rj.is_visible():
+        rj.click()
+        # Algumas sessões mostram um botão Microsoft antes de abrir a autenticação.
+        sign_in = page.get_by_role("button", name=re.compile("Microsoft|Outlook", re.I))
+        if sign_in.count() == 1 and sign_in.is_visible():
+            sign_in.click()
+    wait_for_view(page, menu, "Backoffice")
+    menu.click()
+    page.get_by_text("Consultar contratos de empresa", exact=True).click()
+    contract_field = page.get_by_placeholder("Digite o número do contrato", exact=True)
+    if not contract_field.is_visible():
+        advanced = page.get_by_text("Filtros avançados", exact=True)
+        if advanced.count() == 1:
+            advanced.click()
+    contract_field.fill(contract)
+    search = page.get_by_role("button", name=re.compile(r"^(Pesquisar|Consultar|Buscar|Filtrar)$", re.I))
+    if search.count() == 1 and search.is_visible():
+        search.click()
+    else:
+        contract_field.press("Enter")
+    row = page.get_by_role("row").filter(has=page.get_by_text(contract, exact=True))
+    row.click()
+    page.get_by_role("button", name="Menu do contrato").click()
+    ativos = page.get_by_text("Ativos", exact=True)
+    if not ativos.is_visible():
+        page.get_by_text("Contratados", exact=True).click()
+    ativos.click()
+    export = page.get_by_role("button", name=re.compile(r"Exportar relat[oó]rio", re.I))
+    return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
+
+
+def collect_airtable(page, directory):
+    open_source(page, AIRTABLE, "Airtable", login=False)
+    menu = page.get_by_text("Estagiários", exact=True)
+    wait_for_view(page, menu.first, "Airtable")
+    menu.first.click()
+    direct = page.get_by_text("Export data as CSV", exact=True)
+    if not direct.is_visible():
+        more = page.get_by_role("button", name=re.compile(r"^(More|More options|Mais|Mais opções|\.\.\.|…)\s*$", re.I))
+        more.click(timeout=15000)
+    return save_csv(page, direct, directory, "airtable.csv", "CPF do estag", ",")
+
+
+def run_job(contract=None, source=None):
+    global current, reports
+    stage = source or "Microsoft / Backoffice"
+    try:
+        from playwright.sync_api import sync_playwright
+
+        PROFILE.parent.mkdir(parents=True, exist_ok=True)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch_persistent_context(
+                str(PROFILE), channel="msedge", headless=False, accept_downloads=True
+            )
+            browser.set_default_timeout(15000)
+            try:
+                page = browser.pages[0] if browser.pages else browser.new_page()
+                if source:
+                    url = BACKOFFICE if source == "Backoffice" else AIRTABLE
+                    open_source(page, url, source, login=(source == "Backoffice"))
+                    with lock:
+                        current = {"status": "validando", "fonte": source}
+                    # A janela é exclusiva do coletor. Feche-a após concluir o login oficial.
+                    while browser.pages:
+                        browser.pages[0].wait_for_timeout(500)
+                    return
+                with TemporaryDirectory(prefix="ciee-coleta-") as temp:
+                    directory = Path(temp)
+                    ciee = collect_backoffice(page, contract, directory)
+                    stage = "Airtable"
+                    airtable = collect_airtable(page, directory)
+                with lock:
+                    reports = {"ciee": ciee, "airtable": airtable}
+                    current = {"status": "concluido", "horario": datetime.now().isoformat(timespec="seconds")}
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    if not source:
+                        raise
+    except LoginRequired as error:
+        with lock:
+            current = {"status": "validacao", "fonte": error.source}
+    except ImportError:
+        with lock:
+            current = {"status": "erro", "mensagem": "Instale a dependência Playwright para usar o coletor."}
+    except Exception as error:
+        with lock:
+            if source and current["status"] == "validando" and "closed" in str(error).lower():
+                current = {"status": "pronto"}
+            else:
+                current = {
+                    "status": "erro",
+                    "mensagem": f"A execução parou em {stage}. Verifique a tela do sistema e a sessão do Edge.",
+                }
+    finally:
+        with lock:
+            if current["status"] == "validando":
+                current = {"status": "pronto"}
+
+
+class PortalHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def reply(self, code, body, content_type="application/json; charset=utf-8"):
+        payload = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def local_host(self):
+        return self.headers.get("Host") == f"{HOST}:{PORT}"
+
+    def do_GET(self):
+        if not self.local_host():
+            self.reply(403, {})
+        elif self.path == "/":
+            self.reply(200, APP.read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/api/status":
+            with lock:
+                response = dict(current)
+            self.reply(200, response)
+        elif self.path == "/api/agenda":
+            with lock:
+                agenda = load_schedule()
+            self.reply(200, {"hour": agenda.get("hour", "")})
+        elif self.path == "/api/relatorios":
+            with lock:
+                response = reports if current["status"] == "concluido" else None
+            self.reply(200 if response else 404, response or {})
+        else:
+            self.reply(404, {})
+
+    def do_POST(self):
+        global current, reports
+        if not self.local_host() or self.headers.get("Origin") != ORIGIN:
+            self.reply(403, {})
+            return
+        if self.path not in {"/api/coletar", "/api/validar", "/api/agenda"}:
+            self.reply(404, {})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 4096 or self.headers.get_content_type() != "application/json":
+                raise ValueError()
+            data = json.loads(self.rfile.read(size))
+            contract, source = data.get("contract"), data.get("source")
+            if self.path in {"/api/coletar", "/api/agenda"}:
+                if not isinstance(contract, str) or not re.fullmatch(r"[0-9]{1,20}", contract):
+                    raise ValueError()
+                source = None
+            else:
+                if source not in {"Backoffice", "Airtable"}:
+                    raise ValueError()
+                contract = None
+        except (ValueError, AttributeError):
+            self.reply(400, {"mensagem": "Confira o número do contrato."})
+            return
+        if self.path == "/api/agenda":
+            hour = data.get("hour")
+            if not isinstance(hour, str) or (hour and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", hour)):
+                self.reply(400, {"mensagem": "Informe um horário válido."})
+                return
+            with lock:
+                previous = load_schedule()
+                save_schedule({"hour": hour, "contract": contract, "last_date": previous.get("last_date")})
+            self.reply(200, {"hour": hour})
+            return
+        with lock:
+            if current["status"] in {"executando", "validando"}:
+                self.reply(409, {"mensagem": "Já existe uma operação no coletor."})
+                return
+            current, reports = {"status": "executando"}, None
+        pool.submit(run_job, contract, source)
+        self.reply(202, {"status": "executando"})
+
+
+if __name__ == "__main__":
+    stop = Event()
+    with ThreadingHTTPServer((HOST, PORT), PortalHandler) as server:
+        Thread(target=run_schedule, args=(stop,), daemon=True).start()
+        print(f"Portal local em {ORIGIN}", flush=True)
+        webbrowser.open(ORIGIN)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop.set()
