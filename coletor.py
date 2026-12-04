@@ -17,6 +17,7 @@ from firebase_sync import SETTINGS, aggregate, authorize, configuration, queue_e
 
 BACKOFFICE = "https://web.ciee.org.br/login/backoffice"
 BACKOFFICE_ADMIN = "https://web.ciee.org.br/admin"
+BACKOFFICE_CONTRACTS = BACKOFFICE_ADMIN + "/empresa/gerenciar/contrato"
 SCHEDULE_FILE_NAME = "agenda.json"
 APP = Path(__file__).with_name("index.html")
 PROFILE = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "CIEE-Conferencia" / "Edge"
@@ -189,6 +190,8 @@ def save_csv(page, button, directory, filename, expected_column, delimiter):
 
 
 def collect_backoffice(page, contract, directory):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
     with backoffice_step(page, "abrir o ambiente administrativo"):
         page.goto(BACKOFFICE_ADMIN, wait_until="domcontentloaded")
         if login_view(page, "Backoffice"):
@@ -199,10 +202,20 @@ def collect_backoffice(page, contract, directory):
     contract_field = page.locator("#contratoId-input")
     filter_toggle = page.locator("button.btn-filtro-avancado")
     filters_heading = page.get_by_role("heading", name="Filtrar por:", exact=True)
-    with backoffice_step(page, "abrir o menu de filtros"):
-        menu.click()
-        page.get_by_role("link", name="Consultar contratos de empresa", exact=True).click()
-        wait_for_view(page, filter_toggle, "Backoffice")
+    with backoffice_step(page, "abrir Consultar contratos de empresa"):
+        consultation = page.get_by_role("link", name="Consultar contratos de empresa", exact=True)
+        try:
+            if not consultation.is_visible():
+                menu.click(timeout=8000)
+            consultation.click(timeout=8000)
+            wait_for_view(page, filter_toggle, "Backoffice")
+        except PlaywrightTimeout:
+            if login_view(page, "Backoffice"):
+                raise LoginRequired("Backoffice") from None
+            page.goto(BACKOFFICE_CONTRACTS, wait_until="domcontentloaded")
+            wait_for_view(page, filter_toggle, "Backoffice")
+
+    with backoffice_step(page, "abrir o menu de filtros da consulta"):
         if not filters_heading.is_visible():
             filter_toggle.click(timeout=30000)
         wait_for_view(page, filters_heading, "Backoffice")
