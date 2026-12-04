@@ -12,18 +12,63 @@ import os
 import re
 import webbrowser
 
+from firebase_sync import SETTINGS, aggregate, authorize, configuration, queue_event, sync_pending
+
 BACKOFFICE = "https://web.ciee.org.br/login/backoffice"
-AIRTABLE = "https://airtable.com/app5roNP4k9o3RfaE/pag3HzRDaDEtEJBTp"
 SCHEDULE_FILE_NAME = "agenda.json"
 APP = Path(__file__).with_name("index.html")
 PROFILE = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "CIEE-Conferencia" / "Edge"
 HOST = "127.0.0.1"
 PORT = 8765
-ORIGIN = f"http://{HOST}:{PORT}"
+ORIGIN = f"http://localhost:{PORT}"
 pool = ThreadPoolExecutor(max_workers=1)
 lock = Lock()
 current = {"status": "pronto"}
 reports = None
+firebase_status = "nao_configurado"
+firebase_lock = Lock()
+firebase_wakeup = Event()
+
+
+def airtable_url():
+    try:
+        settings = json.loads((PROFILE.parent / "coletor.local.json").read_text(encoding="utf-8-sig"))
+        url = settings["airtableUrl"]
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.netloc == "airtable.com" and re.fullmatch(
+            r"/app[A-Za-z0-9]+/pag[A-Za-z0-9]+/?", parsed.path
+        ) and not parsed.query and not parsed.fragment:
+            return url
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    raise ValueError("Informe o link da página Estagiários em coletor.local.json.")
+
+
+def record_event(status, source="", counts=None):
+    global firebase_status
+    cfg = configuration(PROFILE.parent)
+    if not cfg:
+        return
+    try:
+        queue_event(PROFILE.parent / cfg["projectId"], status, source, counts)
+        firebase_wakeup.set()
+    except (OSError, ValueError):
+        firebase_status = "pendente"
+
+
+def run_sync(stop):
+    global firebase_status
+    while not stop.is_set():
+        with firebase_lock:
+            cfg = configuration(PROFILE.parent)
+            try:
+                firebase_status = sync_pending(PROFILE.parent / cfg.get("projectId", ""), cfg)
+            except ImportError:
+                firebase_status = "cofre_indisponivel"
+            except Exception:
+                firebase_status = "pendente"
+        firebase_wakeup.wait(30)
+        firebase_wakeup.clear()
 
 
 class LoginRequired(Exception):
@@ -62,7 +107,7 @@ def run_schedule(stop):
                 continue
             save_schedule({**schedule, "last_date": today})
             current, reports = {"status": "executando"}, None
-        pool.submit(run_job, schedule["contract"])
+        pool.submit(run_job, schedule["contract"], None, schedule.get("settings", {}))
 
 
 def open_source(page, url, source, login):
@@ -143,7 +188,7 @@ def collect_backoffice(page, contract, directory):
 
 
 def collect_airtable(page, directory):
-    open_source(page, AIRTABLE, "Airtable", login=False)
+    open_source(page, airtable_url(), "Airtable", login=False)
     menu = page.get_by_text("Estagiários", exact=True)
     wait_for_view(page, menu.first, "Airtable")
     menu.first.click()
@@ -154,7 +199,7 @@ def collect_airtable(page, directory):
     return save_csv(page, direct, directory, "airtable.csv", "CPF do estag", ",")
 
 
-def run_job(contract=None, source=None):
+def run_job(contract=None, source=None, settings=None):
     global current, reports
     stage = source or "Microsoft / Backoffice"
     try:
@@ -169,7 +214,7 @@ def run_job(contract=None, source=None):
             try:
                 page = browser.pages[0] if browser.pages else browser.new_page()
                 if source:
-                    url = BACKOFFICE if source == "Backoffice" else AIRTABLE
+                    url = BACKOFFICE if source == "Backoffice" else airtable_url()
                     open_source(page, url, source, login=(source == "Backoffice"))
                     with lock:
                         current = {"status": "validando", "fonte": source}
@@ -182,8 +227,10 @@ def run_job(contract=None, source=None):
                     ciee = collect_backoffice(page, contract, directory)
                     stage = "Airtable"
                     airtable = collect_airtable(page, directory)
+                counts = aggregate(ciee, airtable, contract, settings or {})
+                record_event("concluido", counts=counts)
                 with lock:
-                    reports = {"ciee": ciee, "airtable": airtable}
+                    reports = {"ciee": ciee, "airtable": airtable, "settings": {**(settings or {}), "contract": contract}}
                     current = {"status": "concluido", "horario": datetime.now().isoformat(timespec="seconds")}
             finally:
                 try:
@@ -192,19 +239,22 @@ def run_job(contract=None, source=None):
                     if not source:
                         raise
     except LoginRequired as error:
+        record_event("validacao", error.source)
         with lock:
             current = {"status": "validacao", "fonte": error.source}
     except ImportError:
         with lock:
             current = {"status": "erro", "mensagem": "Instale a dependência Playwright para usar o coletor."}
     except Exception as error:
+        if not source:
+            record_event("erro", "Airtable" if stage == "Airtable" else "Backoffice")
         with lock:
             if source and current["status"] == "validando" and "closed" in str(error).lower():
                 current = {"status": "pronto"}
             else:
                 current = {
                     "status": "erro",
-                    "mensagem": f"A execução parou em {stage}. Verifique a tela do sistema e a sessão do Edge.",
+                    "mensagem": str(error) if isinstance(error, ValueError) else f"A execução parou em {stage}. Verifique a tela do sistema e a sessão do Edge.",
                 }
     finally:
         with lock:
@@ -228,7 +278,7 @@ class PortalHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def local_host(self):
-        return self.headers.get("Host") == f"{HOST}:{PORT}"
+        return self.headers.get("Host") == f"localhost:{PORT}"
 
     def do_GET(self):
         if not self.local_host():
@@ -239,6 +289,8 @@ class PortalHandler(BaseHTTPRequestHandler):
             with lock:
                 response = dict(current)
             self.reply(200, response)
+        elif self.path == "/api/firebase":
+            self.reply(200, {"config": configuration(PROFILE.parent), "status": firebase_status})
         elif self.path == "/api/agenda":
             with lock:
                 agenda = load_schedule()
@@ -255,7 +307,7 @@ class PortalHandler(BaseHTTPRequestHandler):
         if not self.local_host() or self.headers.get("Origin") != ORIGIN:
             self.reply(403, {})
             return
-        if self.path not in {"/api/coletar", "/api/validar", "/api/agenda"}:
+        if self.path not in {"/api/coletar", "/api/validar", "/api/agenda", "/api/firebase"}:
             self.reply(404, {})
             return
         try:
@@ -263,7 +315,26 @@ class PortalHandler(BaseHTTPRequestHandler):
             if not 0 < size <= 4096 or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
+            if self.path == "/api/firebase":
+                token = data.get("refreshToken")
+                cfg = configuration(PROFILE.parent)
+                if not cfg or not isinstance(token, str) or not 10 < len(token) <= 3500:
+                    raise ValueError()
+                try:
+                    with firebase_lock:
+                        authorize(cfg, token)
+                except Exception:
+                    self.reply(403, {"mensagem": "Conta sem acesso de coleta ou cofre do Windows indisponível."})
+                    return
+                firebase_wakeup.set()
+                self.reply(200, {})
+                return
             contract, source = data.get("contract"), data.get("source")
+            settings = data.get("settings", {})
+            if not isinstance(settings, dict) or any(
+                k not in SETTINGS or not isinstance(v, str) or len(v) > 300 for k, v in settings.items()
+            ):
+                raise ValueError()
             if self.path in {"/api/coletar", "/api/agenda"}:
                 if not isinstance(contract, str) or not re.fullmatch(r"[0-9]{1,20}", contract):
                     raise ValueError()
@@ -282,7 +353,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                 return
             with lock:
                 previous = load_schedule()
-                save_schedule({"hour": hour, "contract": contract, "last_date": previous.get("last_date")})
+                save_schedule({"hour": hour, "contract": contract, "settings": settings, "last_date": previous.get("last_date")})
             self.reply(200, {"hour": hour})
             return
         with lock:
@@ -290,7 +361,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self.reply(409, {"mensagem": "Já existe uma operação no coletor."})
                 return
             current, reports = {"status": "executando"}, None
-        pool.submit(run_job, contract, source)
+        pool.submit(run_job, contract, source, settings)
         self.reply(202, {"status": "executando"})
 
 
@@ -298,6 +369,7 @@ if __name__ == "__main__":
     stop = Event()
     with ThreadingHTTPServer((HOST, PORT), PortalHandler) as server:
         Thread(target=run_schedule, args=(stop,), daemon=True).start()
+        Thread(target=run_sync, args=(stop,), daemon=True).start()
         print(f"Portal local em {ORIGIN}", flush=True)
         webbrowser.open(ORIGIN)
         try:
@@ -306,3 +378,4 @@ if __name__ == "__main__":
             pass
         finally:
             stop.set()
+            firebase_wakeup.set()
