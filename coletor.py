@@ -257,20 +257,28 @@ def collect_backoffice(page, contract, directory):
         return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
 
 
-def airtable_filter_selection(chip):
-    return chip.evaluate(
-        r"""el => {
-            const control = el.closest('button, [role=button], [aria-haspopup]') || el;
-            const nearby = [];
-            const box = control.getBoundingClientRect();
-            for (let node = control, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
-                const area = node.getBoundingClientRect();
-                if (area.height > box.height + 10 || area.width > Math.max(box.width + 180, 380)) break;
-                nearby.push(node.getAttribute('aria-label'), node.innerText);
+def airtable_filter_selection(page, anchor):
+    return page.evaluate(
+        r"""anchor => {
+            if (!anchor) return [];
+            const text = new Set();
+            const y = anchor.y + anchor.height / 2;
+            for (const fraction of [0.2, 0.5, 0.8]) {
+                const x = anchor.x + anchor.width * fraction;
+                for (const hit of document.elementsFromPoint(x, y)) {
+                    for (let node = hit, depth = 0; node && depth < 6; node = node.parentElement, depth++) {
+                        const box = node.getBoundingClientRect();
+                        if (box.height > Math.max(anchor.height + 15, 54) || box.width > 540) break;
+                        for (const value of [node.getAttribute('aria-label'), node.innerText]) {
+                            if (value) text.add(value.normalize('NFC')
+                                .replace(/[×✕✖⌄▾\u200b\ufeff]/g, '').trim().replace(/\s+/g, ' '));
+                        }
+                    }
+                }
             }
-            return nearby.filter(Boolean).map(text => text.normalize('NFC')
-                .replace(/[×✕✖⌄▾\u200b\ufeff]/g, '').trim().replace(/\s+/g, ' '));
-        }"""
+            return [...text];
+        }""",
+        anchor,
     )
 
 
@@ -311,14 +319,14 @@ def apply_airtable_filter(page, label, wanted):
     expected = re.compile(
         rf"^{re.escape(label)}\s*(?:(?:is|é|está|=|:)\s*)?{re.escape(wanted)}$", re.I
     )
-    with source_step(page, "Airtable", f"aplicar o filtro {label}"):
+    with source_step(page, "Airtable", f"localizar o filtro {label}"):
         wait_for_view(page, chip, "Airtable")
-        selection = airtable_filter_selection(chip)
-        if any(expected.fullmatch(text) for text in selection):
+        anchor = chip.bounding_box()
+        if any(expected.fullmatch(text) for text in airtable_filter_selection(page, anchor)):
             return
 
+    with source_step(page, "Airtable", f"selecionar a opção do filtro {label}"):
         chip.click()
-        anchor = chip.bounding_box()
         search = None
         if label == "Cliente":
             search = page.get_by_placeholder(re.compile(r"^(Find a client|Pesquisar cliente)$", re.I)).filter(visible=True).first
@@ -358,14 +366,21 @@ def apply_airtable_filter(page, label, wanted):
         else:
             raise ValueError(f"Airtable: não encontrei a opção configurada no filtro {label}.")
 
-        # O Airtable recria a lista após a seleção. Confirme o filtro sem clicar novamente.
+    with source_step(page, "Airtable", f"confirmar a seleção do filtro {label}"):
+        # O chip é reconstruído após a seleção, mas continua no mesmo ponto da barra.
         for _ in range(22):
-            if any(expected.fullmatch(text) for text in airtable_filter_selection(chip)):
+            if any(expected.fullmatch(text) for text in airtable_filter_selection(page, anchor)):
+                page.keyboard.press("Escape")
                 break
             page.wait_for_timeout(300)
-        page.keyboard.press("Escape")
-        if not any(expected.fullmatch(text) for text in airtable_filter_selection(chip)):
+        else:
             raise ValueError(f"Airtable: não consegui confirmar o filtro {label} antes de exportar.")
+
+        for _ in range(10):
+            if any(expected.fullmatch(text) for text in airtable_filter_selection(page, anchor)):
+                return
+            page.wait_for_timeout(300)
+        raise ValueError(f"Airtable: não consegui confirmar o filtro {label} antes de exportar.")
 
 
 def collect_airtable(page, directory, url, settings):
@@ -588,6 +603,8 @@ class PortalHandler(BaseHTTPRequestHandler):
             self.reply(403, {})
         elif self.path == "/":
             self.reply(200, APP.read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/excel.js":
+            self.reply(200, APP.with_name("excel.js").read_bytes(), "text/javascript; charset=utf-8")
         elif self.path == "/api/status":
             with lock:
                 response = dict(current)
