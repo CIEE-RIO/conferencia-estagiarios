@@ -37,9 +37,9 @@ def validate_airtable_url(value):
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc != "airtable.com" or not re.fullmatch(
         r"/app[A-Za-z0-9]+/pag[A-Za-z0-9]+/?", parsed.path
-    ) or parsed.query or parsed.fragment:
+    ):
         raise ValueError("Informe o link da página Estagiários do Airtable.")
-    return url
+    return parsed._replace(query="", fragment="").geturl()
 
 
 def airtable_url():
@@ -394,13 +394,14 @@ class PortalHandler(BaseHTTPRequestHandler):
                 save_schedule({"hour": hour, "contract": contract, "settings": settings, "last_date": previous.get("last_date")})
             self.reply(200, {"hour": hour})
             return
+        response = {"status": "executando"}
         with lock:
             if current["status"] in {"executando", "validando"}:
                 self.reply(409, {"mensagem": "Já existe uma operação no coletor."})
                 return
             if self.path == "/api/coletar" and "airtableUrl" in data:
                 try:
-                    save_airtable_url(data["airtableUrl"])
+                    response["airtableUrl"] = save_airtable_url(data["airtableUrl"])
                 except ValueError as error:
                     self.reply(400, {"mensagem": str(error)})
                     return
@@ -409,7 +410,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                     return
             current, reports = {"status": "executando"}, None
         pool.submit(run_job, contract, source, settings)
-        self.reply(202, {"status": "executando"})
+        self.reply(202, response)
 
 
 if __name__ == "__main__":
