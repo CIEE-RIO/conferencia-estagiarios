@@ -4,6 +4,5 @@
 *-service-account.json
 __pycache__/
 *.local.json
-firebase-web.json
 .firebase/
 .firebaserc
