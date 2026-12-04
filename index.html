@@ -276,6 +276,9 @@ function connectCollector(readSettings) {
         concluido: 'Relatórios importados.',
       };
       status.textContent = labels[state.status] || '';
+      if (state.janelaAberta) {
+        status.textContent += ' A janela do Edge ficou aberta para você conferir a tela. Ela fecha ao iniciar outra tentativa.';
+      }
       if (state.status === 'concluido' && state.horario !== shownAt) {
         shownAt = state.horario;
         const reports = await api('relatorios');
