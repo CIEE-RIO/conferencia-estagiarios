@@ -1,5 +1,6 @@
 """Painel local e coletor de CSVs do Backoffice CIEE e Airtable."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +16,7 @@ import webbrowser
 from firebase_sync import SETTINGS, aggregate, authorize, configuration, queue_event, sync_pending
 
 BACKOFFICE = "https://web.ciee.org.br/login/backoffice"
+BACKOFFICE_ADMIN = "https://web.ciee.org.br/admin"
 SCHEDULE_FILE_NAME = "agenda.json"
 APP = Path(__file__).with_name("index.html")
 PROFILE = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "CIEE-Conferencia" / "Edge"
@@ -135,24 +137,40 @@ def open_source(page, url, source, login):
     return page
 
 
+def login_view(page, source):
+    target = urlsplit(page.url)
+    domain = target.hostname or ""
+    if domain in {"login.microsoftonline.com", "login.live.com", "login.microsoft.com"}:
+        return True
+    if source == "Backoffice":
+        return domain == "web.ciee.org.br" and (
+            target.path == "/login" or target.path.startswith("/login/")
+        )
+    emails = page.get_by_role("textbox", name=re.compile(r"email|e-mail|username", re.I))
+    return "login" in target.path or emails.count() > 0
+
+
 def wait_for_view(page, element, source, timeout=20000):
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
     try:
         element.wait_for(state="visible", timeout=timeout)
     except PlaywrightTimeout as error:
-        target = urlsplit(page.url)
-        domain = target.hostname or ""
-        textboxes = page.get_by_role("textbox", name=re.compile(r"email|e-mail|username", re.I))
-        if domain in {"login.microsoftonline.com", "login.live.com"} or (
-            source == "Airtable" and (
-                "login" in urlsplit(page.url).path or textboxes.count()
-            )
-        ) or (
-            source == "Backoffice" and domain == "web.ciee.org.br" and target.path.startswith("/login")
-        ):
+        if login_view(page, source):
             raise LoginRequired(source) from error
         raise
+
+
+@contextmanager
+def backoffice_step(page, label):
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        yield
+    except PlaywrightError as error:
+        if login_view(page, "Backoffice"):
+            raise LoginRequired("Backoffice") from error
+        raise ValueError(f"Backoffice CIEE: não foi possível {label}.") from error
 
 
 def save_csv(page, button, directory, filename, expected_column, delimiter):
@@ -169,40 +187,40 @@ def save_csv(page, button, directory, filename, expected_column, delimiter):
 
 
 def collect_backoffice(page, contract, directory):
-    open_source(page, BACKOFFICE, "Backoffice", login=False)
-    rj = page.get_by_role("button", name="RJ", exact=True)
-    menu = page.get_by_text("Empresas", exact=True)
-    wait_for_view(page, menu.or_(rj).first, "Backoffice")
-    if rj.is_visible():
-        rj.click()
-        # Algumas sessões mostram um botão Microsoft antes de abrir a autenticação.
-        sign_in = page.get_by_role("button", name=re.compile("Microsoft|Outlook", re.I))
-        if sign_in.count() == 1 and sign_in.is_visible():
-            sign_in.click()
-    wait_for_view(page, menu, "Backoffice")
-    menu.click()
-    page.get_by_text("Consultar contratos de empresa", exact=True).click()
-    contract_field = page.get_by_placeholder("Digite o número do contrato", exact=True)
-    if not contract_field.is_visible():
-        advanced = page.get_by_text("Filtros avançados", exact=True)
-        if advanced.count() == 1:
-            advanced.click()
-    contract_field.fill(contract)
-    search = page.get_by_role("button", name=re.compile(r"^(Pesquisar|Consultar|Buscar|Filtrar)$", re.I))
-    if search.count() == 1 and search.is_visible():
-        search.click()
-    else:
-        contract_field.press("Enter")
-    row = page.get_by_role("row").filter(has=page.get_by_text(contract, exact=True))
-    wait_for_view(page, row, "Backoffice")
-    row.click()
-    page.get_by_role("button", name="Menu do contrato").click()
-    ativos = page.get_by_text("Ativos", exact=True)
-    if not ativos.is_visible():
-        page.get_by_text("Contratados", exact=True).click()
-    ativos.click()
-    export = page.get_by_role("button", name=re.compile(r"Exportar relat[oó]rio", re.I))
-    return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
+    with backoffice_step(page, "abrir o ambiente administrativo"):
+        page.goto(BACKOFFICE_ADMIN, wait_until="domcontentloaded")
+        if login_view(page, "Backoffice"):
+            raise LoginRequired("Backoffice")
+        menu = page.get_by_text("Empresas", exact=True)
+        wait_for_view(page, menu, "Backoffice")
+
+    contract_field = page.locator("#contratoId-input")
+    filter_toggle = page.locator("button.btn-filtro-avancado")
+    with backoffice_step(page, "abrir o filtro do número do contrato"):
+        menu.click()
+        page.get_by_role("link", name="Consultar contratos de empresa", exact=True).click()
+        wait_for_view(page, contract_field.or_(filter_toggle).first, "Backoffice")
+        if not contract_field.is_visible():
+            filter_toggle.click(timeout=30000)
+        wait_for_view(page, contract_field, "Backoffice")
+
+    with backoffice_step(page, "aplicar o filtro e encontrar o contrato"):
+        contract_field.fill(contract)
+        page.get_by_role("button", name="Aplicar filtros", exact=True).click()
+        row = page.get_by_role("row").filter(has=page.get_by_text(contract, exact=True)).first
+        wait_for_view(page, row, "Backoffice")
+        row.click()
+
+    with backoffice_step(page, "abrir Contratados → Ativos"):
+        page.get_by_role("button", name="Menu do contrato").click()
+        ativos = page.get_by_text("Ativos", exact=True)
+        if not ativos.is_visible():
+            page.get_by_text("Contratados", exact=True).click()
+        ativos.click()
+
+    with backoffice_step(page, "baixar o CSV em Exportar relatório"):
+        export = page.get_by_role("button", name=re.compile(r"Exportar relat[oó]rio", re.I))
+        return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
 
 
 def collect_airtable(page, directory, url):
@@ -219,7 +237,7 @@ def collect_airtable(page, directory, url):
 
 def run_job(contract=None, source=None, settings=None):
     global current, reports
-    stage = source or "Microsoft / Backoffice"
+    stage = "abertura do Edge"
     try:
         from playwright.sync_api import sync_playwright
 
@@ -231,6 +249,7 @@ def run_job(contract=None, source=None, settings=None):
             browser.set_default_timeout(15000)
             try:
                 page = browser.pages[0] if browser.pages else browser.new_page()
+                stage = source or "Backoffice"
                 if source:
                     url = BACKOFFICE if source == "Backoffice" else airtable_url()
                     open_source(page, url, source, login=(source == "Backoffice"))
@@ -273,7 +292,8 @@ def run_job(contract=None, source=None, settings=None):
             else:
                 current = {
                     "status": "erro",
-                    "mensagem": str(error) if isinstance(error, ValueError) else f"A execução parou em {stage}. Verifique a tela do sistema e a sessão do Edge.",
+                    "fonte": stage if stage in {"Backoffice", "Airtable"} else None,
+                    "mensagem": str(error) if isinstance(error, ValueError) else f"A execução parou na etapa de {stage}.",
                 }
     finally:
         with lock:
