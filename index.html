@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conferência de Estagiários | CIEE Rio</title>
+<style>
+:root{color-scheme:light;--ink:#142944;--muted:#516882;--blue:#145ac0;--line:#d9e4f2;--paper:#f4f8fd;font-family:system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--paper)}
+header{background:#102b50;color:white;padding:1.1rem max(1rem,calc((100% - 67rem)/2));font-weight:750;white-space:nowrap}
+main{max-width:69rem;margin:auto;padding:2rem 1rem 4rem}h1{font-size:clamp(1.8rem,5vw,2.8rem);margin:0}h2{font-size:1.2rem;margin:0 0 1rem}h3{font-size:1rem}
+.intro,p{color:var(--muted);line-height:1.5}.intro{margin:.4rem 0 1.5rem}
+section,details{background:white;border:1px solid var(--line);border-radius:1rem;padding:1.2rem;margin-bottom:1rem}
+summary{font-weight:700;cursor:pointer}details[open] summary{margin-bottom:1rem}
+.grid,.metrics{display:grid;gap:.9rem;grid-template-columns:repeat(2,minmax(0,1fr))}
+.settings,.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+label{display:grid;gap:.35rem;font-size:.9rem;font-weight:650}input,button{font:inherit;min-width:0}
+input{padding:.65rem;border:1px solid #b8cce4;border-radius:.55rem;color:var(--ink);background:white;width:100%}
+button{margin-top:1rem;background:var(--blue);color:white;border:0;border-radius:.6rem;padding:.7rem 1rem;font-weight:700;cursor:pointer}
+button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--paper);padding:.8rem;border-radius:.7rem}.metrics strong{display:block;font-size:1.65rem}
+[role=alert]{color:#a32832}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}
+@media(max-width:640px){.grid,.settings,.metrics{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>CIEE Rio</header>
+<main>
+<h1>Conferência de Estagiários</h1>
+<p class="intro">Cruze os estudantes do Backoffice e do Airtable pelo CPF.</p>
+<form id="compare">
+<section>
+<h2>Relatórios CSV</h2>
+<div class="grid">
+<label>Backoffice CIEE <input name="ciee" type="file" accept=".csv,text/csv" required></label>
+<label>Airtable <input name="airtable" type="file" accept=".csv,text/csv" required></label>
+</div>
+<button>Conferir agora</button>
+<p id="error" role="alert" hidden></p>
+</section>
+<details>
+<summary>Configuração dos relatórios</summary>
+<div class="grid settings">
+<label>Número do contrato <input name="contract" inputmode="numeric" pattern="[0-9]+" value="1738028"></label>
+<label>Status <input name="status" value="Ativo"></label>
+<label>Cliente <input name="client" value="Grupo Salta Educação"></label>
+<label>Empresa <input name="company"></label>
+<label>Primeiro Dia <input name="firstDate" type="date"></label>
+<label>Último Dia <input name="lastDate" type="date"></label>
+<label>UFs excluídas no Airtable <input name="states" value="RJ, MG, PE, PR, SC"></label>
+</div>
+<button class="secondary" type="button" id="save">Salvar filtros padrão</button>
+<p id="saved" role="status" hidden></p>
+</details>
+</form>
+<section id="results" hidden aria-live="polite">
+<h2>Resultado da conferência</h2>
+<div class="metrics" id="totals"></div>
+<p id="notes"></p>
+<div id="differences"></div>
+</section>
+</main>
+<script>
+const cityField = 'Cidade (from Cidade) (from empresas)';
+const settingsFields = ['contract', 'status', 'client', 'company', 'firstDate', 'lastDate', 'states'];
+
+function parseCsv(text, delimiter, requiredColumns) {
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (char === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (char === '"') {
+        quoted = false;
+      } else {
+        field += char;
+      }
+    } else if (char === '"' && field.length === 0) {
+      quoted = true;
+    } else if (char === delimiter || char === '\n' || char === '\r') {
+      row.push(field);
+      field = '';
+      if (char !== delimiter) {
+        if (char === '\r' && text[i + 1] === '\n') i++;
+        if (row.some(value => value.trim())) rows.push(row);
+        row = [];
+      }
+    } else {
+      field += char;
+    }
+  }
+  if (quoted) throw Error('O arquivo CSV tem um campo entre aspas incompleto.');
+  if (row.length || field.trim()) rows.push([...row, field]);
+  const headers = rows.shift()?.map(value => value.trim()) ?? [];
+  const missing = requiredColumns.filter(name => !headers.includes(name));
+  if (missing.length) throw Error('Colunas ausentes no relatório: ' + missing.join(', ') + '.');
+  return rows.map((values, index) => {
+    if (values.length !== headers.length) throw Error('Linha de dados ' + (index + 1) + ' com quantidade incorreta de colunas.');
+    return Object.fromEntries(headers.map((name, position) => [name, values[position].trim()]));
+  });
+}
+
+function normalizeCpf(value) {
+  const digits = value.replace(/[.\s-]/g, '');
+  if (!/^[0-9]{1,11}$/.test(digits)) return null;
+  const cpf = digits.padStart(11, '0');
+  if (/^(\d)\1{10}$/.test(cpf)) return null;
+  for (const length of [9, 10]) {
+    const total = [...cpf.slice(0, length)].reduce((sum, digit, i) => sum + digit * (length + 1 - i), 0);
+    if ((total * 10 % 11) % 10 !== Number(cpf[length])) return null;
+  }
+  return cpf;
+}
+
+function indexCpf(rows, field) {
+  const counts = new Map();
+  let pending = 0;
+  for (const row of rows) {
+    const cpf = normalizeCpf(row[field]);
+    if (!cpf) {
+      pending++;
+      continue;
+    }
+    counts.set(cpf, (counts.get(cpf) ?? 0) + 1);
+  }
+  return { counts, pending, duplicates: [...counts].filter(([, count]) => count > 1).map(([cpf]) => cpf) };
+}
+
+function isoDay(value) {
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+  return match ? [match[3], match[2].padStart(2, '0'), match[1].padStart(2, '0')].join('-') : value;
+}
+
+function compareReports(cieeText, airtableText, options) {
+  const states = new Set(options.states.toUpperCase().split(/[\s,;]+/).filter(Boolean));
+  if ([...states].some(state => !/^[A-Z]{2}$/.test(state))) throw Error('Informe as UFs com duas letras, separadas por vírgula.');
+  const cieeRequired = ['CPF_ESTUDANTE', ...(options.contract ? ['CONTRATO_EMPRESA'] : [])];
+  const cieeRows = parseCsv(cieeText, ';', cieeRequired);
+  if (options.contract && cieeRows.length && cieeRows.some(row => row.CONTRATO_EMPRESA !== options.contract)) {
+    throw Error('O CSV do Backoffice contém um contrato diferente do número informado.');
+  }
+  const filters = [
+    ['Status do Estagiário', options.status],
+    ['Cliente (from Empresa)', options.client],
+    ['Empresa', options.company],
+    ['Primeiro Dia', options.firstDate, isoDay],
+    ['Último Dia', options.lastDate, isoDay],
+  ].filter(([, value]) => value);
+  const airtableRequired = ['CPF do estag', cityField, ...filters.map(([column]) => column)];
+  const airtableRows = parseCsv(airtableText, ',', airtableRequired);
+  let excludedUf = 0, unknownUf = 0;
+  const filtered = airtableRows.filter(row => {
+    if (!filters.every(([column, value, transform]) => {
+      const actual = transform ? transform(row[column]) : row[column];
+      return actual.toLocaleLowerCase('pt-BR') === value.toLocaleLowerCase('pt-BR');
+    })) return false;
+    const state = /\(([A-Z]{2})\)$/.exec(row[cityField].toUpperCase())?.[1];
+    if (states.has(state)) {
+      excludedUf++;
+      return false;
+    }
+    if (!state) unknownUf++;
+    return true;
+  });
+  const ciee = indexCpf(cieeRows, 'CPF_ESTUDANTE');
+  const airtable = indexCpf(filtered, 'CPF do estag');
+  const onlyCiee = [...ciee.counts.keys()].filter(cpf => !airtable.counts.has(cpf));
+  const onlyAirtable = [...airtable.counts.keys()].filter(cpf => !ciee.counts.has(cpf));
+  return { ciee, airtable, onlyCiee, onlyAirtable, both: ciee.counts.size - onlyCiee.length, excludedUf, unknownUf };
+}
+
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showResults(result) {
+  const metrics = [
+    ['Presentes nos dois', result.both],
+    ['Somente no Backoffice', result.onlyCiee.length],
+    ['Somente no Airtable', result.onlyAirtable.length],
+  ];
+  document.querySelector('#totals').replaceChildren(...metrics.map(([label, amount]) => {
+    const card = element('div', label);
+    card.append(element('strong', amount.toLocaleString('pt-BR')));
+    return card;
+  }));
+  document.querySelector('#notes').textContent =
+    result.excludedUf + ' linhas excluídas por UF no Airtable. ' +
+    result.unknownUf + ' linhas do Airtable sem UF identificada. ' +
+    (result.ciee.pending + result.airtable.pending) + ' linhas com CPF vazio ou inválido.';
+  const groups = [
+    ['Somente no Backoffice', result.onlyCiee],
+    ['Somente no Airtable', result.onlyAirtable],
+    ['CPFs repetidos no Backoffice', result.ciee.duplicates],
+    ['CPFs repetidos no Airtable', result.airtable.duplicates],
+  ];
+  document.querySelector('#differences').replaceChildren(...groups.filter(([, values]) => values.length).map(([label, values]) => {
+    const details = element('details');
+    details.append(element('summary', label + ' (' + values.length + ')'));
+    const list = element('ul');
+    for (const cpf of values.sort()) list.append(element('li', cpf));
+    details.append(list);
+    return details;
+  }));
+  document.querySelector('#results').hidden = false;
+}
+
+if (typeof document !== 'undefined') {
+  const form = document.querySelector('#compare');
+  const readSettings = () => Object.fromEntries(settingsFields.map(name => [name, form.elements[name].value.trim()]));
+  const key = 'ciee-conferencia-filtros';
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    for (const name of settingsFields) {
+      if (typeof saved?.[name] === 'string') form.elements[name].value = saved[name];
+    }
+  } catch {}
+  document.querySelector('#save').addEventListener('click', () => {
+    const message = document.querySelector('#saved');
+    try {
+      localStorage.setItem(key, JSON.stringify(readSettings()));
+      message.textContent = 'Filtros padrão salvos neste navegador.';
+    } catch {
+      message.textContent = 'Este navegador impediu o salvamento dos filtros.';
+    }
+    message.hidden = false;
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const error = document.querySelector('#error');
+    error.hidden = true;
+    document.querySelector('#results').hidden = true;
+    document.querySelector('#differences').replaceChildren();
+    const button = form.querySelector('button[type="submit"], button:not([type])');
+    button.disabled = true;
+    try {
+      const settings = readSettings();
+      const [ciee, airtable] = await Promise.all(['ciee', 'airtable'].map(name => form.elements[name].files[0].text()));
+      showResults(compareReports(ciee, airtable, settings));
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+</script>
+</body>
+</html>
