@@ -30,18 +30,34 @@ firebase_lock = Lock()
 firebase_wakeup = Event()
 
 
+def validate_airtable_url(value):
+    if not isinstance(value, str):
+        raise ValueError("Informe o link da página Estagiários do Airtable.")
+    url = value.strip()
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc != "airtable.com" or not re.fullmatch(
+        r"/app[A-Za-z0-9]+/pag[A-Za-z0-9]+/?", parsed.path
+    ) or parsed.query or parsed.fragment:
+        raise ValueError("Informe o link da página Estagiários do Airtable.")
+    return url
+
+
 def airtable_url():
     try:
         settings = json.loads((PROFILE.parent / "coletor.local.json").read_text(encoding="utf-8-sig"))
-        url = settings["airtableUrl"]
-        parsed = urlsplit(url)
-        if parsed.scheme == "https" and parsed.netloc == "airtable.com" and re.fullmatch(
-            r"/app[A-Za-z0-9]+/pag[A-Za-z0-9]+/?", parsed.path
-        ) and not parsed.query and not parsed.fragment:
-            return url
+        return validate_airtable_url(settings["airtableUrl"])
     except (OSError, ValueError, TypeError, KeyError):
-        pass
-    raise ValueError("Informe o link da página Estagiários em coletor.local.json.")
+        raise ValueError("Salve o link da página Estagiários no painel local.") from None
+
+
+def save_airtable_url(value):
+    url = validate_airtable_url(value)
+    PROFILE.parent.mkdir(parents=True, exist_ok=True)
+    path = PROFILE.parent / "coletor.local.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps({"airtableUrl": url}), encoding="utf-8")
+    temp.replace(path)
+    return url
 
 
 def record_event(status, source="", counts=None):
@@ -189,8 +205,8 @@ def collect_backoffice(page, contract, directory):
     return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
 
 
-def collect_airtable(page, directory):
-    open_source(page, airtable_url(), "Airtable", login=False)
+def collect_airtable(page, directory, url):
+    open_source(page, url, "Airtable", login=False)
     menu = page.get_by_text("Estagiários", exact=True)
     wait_for_view(page, menu.first, "Airtable")
     menu.first.click()
@@ -224,11 +240,12 @@ def run_job(contract=None, source=None, settings=None):
                     while browser.pages:
                         browser.pages[0].wait_for_timeout(500)
                     return
+                source_url = airtable_url()
                 with TemporaryDirectory(prefix="ciee-coleta-") as temp:
                     directory = Path(temp)
                     ciee = collect_backoffice(page, contract, directory)
                     stage = "Airtable"
-                    airtable = collect_airtable(page, directory)
+                    airtable = collect_airtable(page, directory, source_url)
                 counts = aggregate(ciee, airtable, contract, settings or {})
                 record_event("concluido", counts=counts)
                 with lock:
@@ -293,6 +310,13 @@ class PortalHandler(BaseHTTPRequestHandler):
             self.reply(200, response)
         elif self.path == "/api/firebase":
             self.reply(200, {"config": configuration(PROFILE.parent), "status": firebase_status})
+        elif self.path == "/api/fontes":
+            with lock:
+                try:
+                    url = airtable_url()
+                except ValueError:
+                    url = ""
+            self.reply(200, {"airtableUrl": url})
         elif self.path == "/api/agenda":
             with lock:
                 agenda = load_schedule()
@@ -309,7 +333,7 @@ class PortalHandler(BaseHTTPRequestHandler):
         if not self.local_host() or self.headers.get("Origin") != ORIGIN:
             self.reply(403, {})
             return
-        if self.path not in {"/api/coletar", "/api/validar", "/api/agenda", "/api/firebase"}:
+        if self.path not in {"/api/coletar", "/api/validar", "/api/agenda", "/api/firebase", "/api/fontes"}:
             self.reply(404, {})
             return
         try:
@@ -317,6 +341,18 @@ class PortalHandler(BaseHTTPRequestHandler):
             if not 0 < size <= 4096 or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
+            if self.path == "/api/fontes":
+                try:
+                    with lock:
+                        url = save_airtable_url(data.get("airtableUrl"))
+                except ValueError as error:
+                    self.reply(400, {"mensagem": str(error)})
+                    return
+                except OSError:
+                    self.reply(500, {"mensagem": "O Windows não permitiu salvar o link do Airtable."})
+                    return
+                self.reply(200, {"airtableUrl": url})
+                return
             if self.path == "/api/firebase":
                 token = data.get("refreshToken")
                 cfg = configuration(PROFILE.parent)
