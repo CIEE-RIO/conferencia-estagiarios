@@ -40,9 +40,9 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <details>
 <summary>Configuração dos relatórios</summary>
 <div class="grid settings">
-<label>Número do contrato <input name="contract" inputmode="numeric" pattern="[0-9]+" value="1738028"></label>
+<label>Número do contrato <input name="contract" inputmode="numeric" pattern="[0-9]+"></label>
 <label>Status <input name="status" value="Ativo"></label>
-<label>Cliente <input name="client" value="Grupo Salta Educação"></label>
+<label>Cliente <input name="client"></label>
 <label>Empresa <input name="company"></label>
 <label>Primeiro Dia <input name="firstDate" type="date"></label>
 <label>Último Dia <input name="lastDate" type="date"></label>
@@ -60,6 +60,14 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <label style="margin-top:1rem">Horário diário <input id="daily" type="time"></label>
 <button id="agenda" class="secondary" type="button">Salvar agendamento</button>
 <p id="agenda-status" role="status"></p>
+</section>
+<section id="firebase-panel" hidden>
+<h2>Histórico sincronizado</h2>
+<p id="firebase-status" role="status"></p>
+<button id="firebase-login" type="button">Entrar com Google</button>
+<button id="firebase-logout" type="button" class="secondary" hidden>Sair do histórico</button>
+<button id="firebase-enable" type="button" class="secondary" hidden>Autorizar a sincronização neste Windows</button>
+<div id="firebase-history"></div>
 </section>
 <section id="results" hidden aria-live="polite">
 <h2>Resultado da conferência</h2>
@@ -254,7 +262,7 @@ function connectCollector(readSettings) {
       if (state.status === 'concluido' && state.horario !== shownAt) {
         shownAt = state.horario;
         const reports = await api('relatorios');
-        showResults(compareReports(reports.ciee, reports.airtable, activeSettings || readSettings()));
+        showResults(compareReports(reports.ciee, reports.airtable, reports.settings || activeSettings || readSettings()));
         activeSettings = undefined;
       }
     } catch (error) {
@@ -270,14 +278,18 @@ function connectCollector(readSettings) {
       status.textContent = error.message;
     }
   }
+  function filters(settings) {
+    return Object.fromEntries(Object.entries(settings).filter(([name]) => name !== 'contract'));
+  }
   collect.addEventListener('click', () => {
     activeSettings = readSettings();
-    start('coletar', { contract: activeSettings.contract });
+    start('coletar', { contract: activeSettings.contract, settings: filters(activeSettings) });
   });
   validate.addEventListener('click', () => start('validar', { source: requiredSource }));
   document.querySelector('#agenda').addEventListener('click', async () => {
     try {
-      await api('agenda', { contract: readSettings().contract, hour: daily.value });
+      const settings = readSettings();
+      await api('agenda', { contract: settings.contract, settings: filters(settings), hour: daily.value });
       agendaStatus.textContent = daily.value ? 'Coleta diária salva para ' + daily.value + '.' : 'Agendamento desativado.';
     } catch (error) {
       agendaStatus.textContent = error.message;
@@ -309,7 +321,7 @@ if (typeof document !== 'undefined') {
     }
     message.hidden = false;
   });
-  if (location.origin === 'http://127.0.0.1:8765') connectCollector(readSettings);
+  if (location.origin === 'http://localhost:8765') connectCollector(readSettings);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const error = document.querySelector('#error');
@@ -330,6 +342,153 @@ if (typeof document !== 'undefined') {
     }
   });
 }
+</script>
+<script type="module">
+const local = location.origin === 'http://localhost:8765';
+const section = document.querySelector('#firebase-panel');
+const message = document.querySelector('#firebase-status');
+const login = document.querySelector('#firebase-login');
+const logout = document.querySelector('#firebase-logout');
+const enable = document.querySelector('#firebase-enable');
+const history = document.querySelector('#firebase-history');
+
+async function startFirebase() {
+  const source = local ? '/api/firebase' : './firebase-web.json';
+  const response = await fetch(source, { cache: 'no-store' });
+  if (!response.ok) return;
+  const settings = await response.json();
+  const config = local ? settings.config : settings;
+  if (!config?.projectId) {
+    if (local) {
+      section.hidden = false;
+      login.hidden = true;
+      message.textContent = 'Configure o projeto Firebase para usar o histórico sincronizado.';
+    }
+    return;
+  }
+  section.hidden = false;
+  const sdk = 'https://www.gstatic.com/firebasejs/11.10.0/';
+  const [apps, authSDK, firestore] = await Promise.all([
+    import(sdk + 'firebase-app.js'), import(sdk + 'firebase-auth.js'), import(sdk + 'firebase-firestore.js'),
+  ]);
+  const app = apps.initializeApp(config);
+  const auth = authSDK.getAuth(app);
+  await authSDK.setPersistence(auth, authSDK.browserSessionPersistence);
+  const db = firestore.getFirestore(app);
+  let unsubscribe = () => {};
+  let profileRevision = 0;
+  let historyError = false;
+  const labels = {
+    concluido: 'Concluída',
+    validacao: 'Validação necessária',
+    erro: 'Falha na coleta',
+  };
+
+  function historyRows(snapshot) {
+    history.replaceChildren();
+    if (snapshot.empty) {
+      history.append(element('p', 'Nenhuma execução sincronizada.'));
+      return;
+    }
+    const table = element('table');
+    const header = element('thead');
+    const row = element('tr');
+    for (const title of ['Horário', 'Situação', 'Em comum', 'Só Backoffice', 'Só Airtable']) {
+      row.append(element('th', title));
+    }
+    header.append(row);
+    table.append(header);
+    const body = element('tbody');
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      const result = element('tr');
+      for (const value of [
+        data.horario.toDate().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
+        labels[data.status] + (data.fonte ? ' · ' + data.fonte : ''),
+        data.emComum ?? '—', data.soBackoffice ?? '—', data.soAirtable ?? '—',
+      ]) result.append(element('td', value));
+      body.append(result);
+    }
+    table.append(body);
+    history.append(table);
+  }
+
+  authSDK.onAuthStateChanged(auth, async user => {
+    const revision = ++profileRevision;
+    unsubscribe();
+    history.replaceChildren();
+    login.hidden = Boolean(user);
+    logout.hidden = !user;
+    enable.hidden = true;
+    historyError = false;
+    message.textContent = user ? 'Verificando acesso.' : 'Entre com uma conta Google autorizada.';
+    if (!user) return;
+    try {
+      const profile = await firestore.getDoc(firestore.doc(db, 'usuarios_login', user.uid));
+      if (revision !== profileRevision) return;
+      if (!profile.data()?.ativo || !['leitor', 'coletor', 'admin'].includes(profile.data()?.perfil)) {
+        message.textContent = 'Seu usuário ainda não tem acesso ao histórico.';
+        return;
+      }
+      if (local && ['coletor', 'admin'].includes(profile.data().perfil)) enable.hidden = false;
+      message.textContent = 'Acesso autorizado.';
+      const query = firestore.query(firestore.collection(db, 'conferencias'),
+        firestore.orderBy('horario', 'desc'), firestore.limit(20));
+      unsubscribe = firestore.onSnapshot(query, historyRows, () => {
+        history.replaceChildren();
+        historyError = true;
+        message.textContent = 'O histórico está indisponível ou o acesso foi removido.';
+      });
+    } catch {
+      if (revision === profileRevision) message.textContent = 'Não foi possível verificar o acesso.';
+    }
+  });
+
+  login.onclick = async () => {
+    try {
+      await authSDK.signInWithPopup(auth, new authSDK.GoogleAuthProvider());
+    } catch {
+      message.textContent = 'Não foi possível concluir o login do Google.';
+    }
+  };
+  logout.onclick = () => authSDK.signOut(auth);
+  if (local) {
+    enable.onclick = async () => {
+      const user = auth.currentUser;
+      if (!user) return;
+      try {
+        await user.getIdToken();
+        const reply = await fetch('/api/firebase', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: user.refreshToken }),
+        });
+        message.textContent = reply.ok ? 'Sincronização autorizada no Windows.' : (await reply.json()).mensagem;
+      } catch {
+        message.textContent = 'Não foi possível autorizar a sincronização neste Windows.';
+      }
+    };
+    const states = {
+      login_necessario: 'Autorize a sincronização neste Windows para enviar as coletas.',
+      sincronizado: 'Sincronização ativa neste Windows.',
+      pendente: 'O envio está pendente. O coletor tentará novamente.',
+      cofre_indisponivel: 'O cofre de credenciais do Windows está indisponível.',
+    };
+    setInterval(async () => {
+      if (!auth.currentUser || enable.hidden || historyError) return;
+      try {
+        const state = await fetch('/api/firebase').then(result => result.json());
+        if (states[state.status]) message.textContent = states[state.status];
+      } catch {}
+    }, 10000);
+  }
+}
+
+if (location.protocol !== 'file:') startFirebase().catch(() => {
+  if (local || !section.hidden) {
+    section.hidden = false;
+    message.textContent = 'Não foi possível iniciar o Firebase.';
+  }
+});
 </script>
 </body>
 </html>
