@@ -52,6 +52,15 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <p id="saved" role="status" hidden></p>
 </details>
 </form>
+<section id="automation" hidden>
+<h2>Importação automática</h2>
+<p id="automation-status" role="status"></p>
+<button id="collect" type="button">Importar dos sistemas</button>
+<button id="validate" class="secondary" type="button" hidden>Abrir login oficial</button>
+<label style="margin-top:1rem">Horário diário <input id="daily" type="time"></label>
+<button id="agenda" class="secondary" type="button">Salvar agendamento</button>
+<p id="agenda-status" role="status"></p>
+</section>
 <section id="results" hidden aria-live="polite">
 <h2>Resultado da conferência</h2>
 <div class="metrics" id="totals"></div>
@@ -209,6 +218,77 @@ function showResults(result) {
   document.querySelector('#results').hidden = false;
 }
 
+function connectCollector(readSettings) {
+  const panel = document.querySelector('#automation');
+  const status = document.querySelector('#automation-status');
+  const collect = document.querySelector('#collect');
+  const validate = document.querySelector('#validate');
+  const agendaStatus = document.querySelector('#agenda-status');
+  const daily = document.querySelector('#daily');
+  let shownAt, requiredSource, activeSettings;
+
+  async function api(path, data) {
+    const response = await fetch('/api/' + path, data ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    } : undefined);
+    const result = await response.json();
+    if (!response.ok) throw Error(result.mensagem || 'Não foi possível acessar o coletor.');
+    return result;
+  }
+
+  async function refresh() {
+    try {
+      const state = await api('status');
+      collect.disabled = ['executando', 'validando'].includes(state.status);
+      validate.hidden = state.status !== 'validacao';
+      requiredSource = state.fonte;
+      const labels = {
+        pronto: 'Pronto para importar.',
+        executando: 'Buscando os relatórios no Edge.',
+        validando: 'Conclua o login na janela do Edge, feche essa janela e clique em Importar dos sistemas.',
+        validacao: state.fonte === 'Backoffice' ? 'Validação Microsoft necessária.' : 'Login do Airtable necessário.',
+        erro: state.mensagem,
+        concluido: 'Relatórios importados.',
+      };
+      status.textContent = labels[state.status] || '';
+      if (state.status === 'concluido' && state.horario !== shownAt) {
+        shownAt = state.horario;
+        const reports = await api('relatorios');
+        showResults(compareReports(reports.ciee, reports.airtable, activeSettings || readSettings()));
+        activeSettings = undefined;
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  async function start(path, data) {
+    try {
+      await api(path, data);
+      await refresh();
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+  collect.addEventListener('click', () => {
+    activeSettings = readSettings();
+    start('coletar', { contract: activeSettings.contract });
+  });
+  validate.addEventListener('click', () => start('validar', { source: requiredSource }));
+  document.querySelector('#agenda').addEventListener('click', async () => {
+    try {
+      await api('agenda', { contract: readSettings().contract, hour: daily.value });
+      agendaStatus.textContent = daily.value ? 'Coleta diária salva para ' + daily.value + '.' : 'Agendamento desativado.';
+    } catch (error) {
+      agendaStatus.textContent = error.message;
+    }
+  });
+  panel.hidden = false;
+  api('agenda').then(config => { daily.value = config.hour; }).catch(error => { agendaStatus.textContent = error.message; });
+  refresh();
+  setInterval(refresh, 2500);
+}
+
 if (typeof document !== 'undefined') {
   const form = document.querySelector('#compare');
   const readSettings = () => Object.fromEntries(settingsFields.map(name => [name, form.elements[name].value.trim()]));
@@ -229,6 +309,7 @@ if (typeof document !== 'undefined') {
     }
     message.hidden = false;
   });
+  if (location.origin === 'http://127.0.0.1:8765') connectCollector(readSettings);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const error = document.querySelector('#error');
