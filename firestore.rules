@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function googleVerificado() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+    function perfil() {
+      return get(/databases/$(database)/documents/usuarios_login/$(request.auth.uid)).data;
+    }
+    function permitido(papeis) {
+      return googleVerificado() && perfil().ativo == true && perfil().perfil in papeis;
+    }
+    function total(n) {
+      return n is int && n >= 0 && n <= 10000000;
+    }
+    function eventoValido() {
+      let d = request.resource.data;
+      return d.uid == request.auth.uid && d.horario is timestamp
+        && d.fonte in ['', 'Backoffice', 'Airtable']
+        && ((d.status in ['validacao', 'erro']
+            && (d.status != 'validacao' || d.fonte in ['Backoffice', 'Airtable'])
+            && d.keys().hasOnly(['uid', 'horario', 'status', 'fonte']))
+          || (d.status == 'concluido' && d.fonte == ''
+            && d.keys().hasOnly(['uid', 'horario', 'status', 'fonte', 'emComum',
+              'soBackoffice', 'soAirtable', 'excluidosPorUf', 'semUf', 'pendencias',
+              'duplicadosBackoffice', 'duplicadosAirtable'])
+            && total(d.emComum) && total(d.soBackoffice) && total(d.soAirtable)
+            && total(d.excluidosPorUf) && total(d.semUf) && total(d.pendencias)
+            && total(d.duplicadosBackoffice) && total(d.duplicadosAirtable)));
+    }
+    match /usuarios_login/{uid} {
+      allow get: if googleVerificado() && request.auth.uid == uid;
+    }
+    match /conferencias/{id} {
+      allow get: if permitido(['leitor', 'coletor', 'admin']);
+      allow list: if permitido(['leitor', 'coletor', 'admin']) && request.query.limit <= 50;
+      allow create: if permitido(['coletor', 'admin']) && eventoValido();
+      allow update: if permitido(['coletor', 'admin']) && resource.data.uid == request.auth.uid
+        && request.resource.data == resource.data;
+    }
+  }
+}
