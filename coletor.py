@@ -125,14 +125,15 @@ def wait_for_view(page, element, source, timeout=20000):
     try:
         element.wait_for(state="visible", timeout=timeout)
     except PlaywrightTimeout as error:
-        domain = urlsplit(page.url).hostname or ""
+        target = urlsplit(page.url)
+        domain = target.hostname or ""
         textboxes = page.get_by_role("textbox", name=re.compile(r"email|e-mail|username", re.I))
         if domain in {"login.microsoftonline.com", "login.live.com"} or (
             source == "Airtable" and (
                 "login" in urlsplit(page.url).path or textboxes.count()
             )
         ) or (
-            source == "Backoffice" and page.get_by_role("button", name="RJ", exact=True).is_visible()
+            source == "Backoffice" and domain == "web.ciee.org.br" and target.path.startswith("/login")
         ):
             raise LoginRequired(source) from error
         raise
@@ -155,7 +156,7 @@ def collect_backoffice(page, contract, directory):
     open_source(page, BACKOFFICE, "Backoffice", login=False)
     rj = page.get_by_role("button", name="RJ", exact=True)
     menu = page.get_by_text("Empresas", exact=True)
-    menu.or_(rj).first.wait_for(timeout=20000)
+    wait_for_view(page, menu.or_(rj).first, "Backoffice")
     if rj.is_visible():
         rj.click()
         # Algumas sessões mostram um botão Microsoft antes de abrir a autenticação.
@@ -177,6 +178,7 @@ def collect_backoffice(page, contract, directory):
     else:
         contract_field.press("Enter")
     row = page.get_by_role("row").filter(has=page.get_by_text(contract, exact=True))
+    wait_for_view(page, row, "Backoffice")
     row.click()
     page.get_by_role("button", name="Menu do contrato").click()
     ativos = page.get_by_text("Ativos", exact=True)
