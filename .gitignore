@@ -1,0 +1,4 @@
+*.csv
+.env
+.env.*
+*-service-account.json
