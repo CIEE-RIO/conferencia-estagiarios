@@ -5,13 +5,8 @@ A conferência manual no GitHub Pages processa os CSVs no navegador. O download 
 ## Executar no Windows
 
 1. Baixe o projeto e instale Python e Edge. No terminal da pasta, execute `py -m pip install --user playwright keyring`.
-2. Em `%LOCALAPPDATA%\CIEE-Conferencia`, crie `coletor.local.json` com o conteúdo abaixo. Substitua o exemplo pelo link da página **Estagiários** fornecido pela equipe.
-
-   ```json
-   {"airtableUrl": "https://airtable.com/appEXEMPLO/pagEXEMPLO"}
-   ```
-
-3. Execute `py coletor.py` e informe o número do contrato e os filtros em **Configuração dos relatórios**.
+2. Execute `py coletor.py`. O painel local abre no navegador.
+3. Em **Importação automática**, cole o link da página **Estagiários** do Airtable e clique em **Salvar link neste computador**. Informe o número do contrato e os filtros em **Configuração dos relatórios**.
 4. Clique em **Importar dos sistemas**. Se houver uma validação, clique em **Abrir login oficial**, conclua a autenticação no Edge, feche essa janela e repita a importação.
 5. Depois do primeiro teste, salve o horário. O coletor precisa ficar aberto e o Windows ligado e conectado. Se o coletor abrir depois do horário, ele ainda tenta rodar uma vez naquele dia. A hora é a hora local do Windows.
 
