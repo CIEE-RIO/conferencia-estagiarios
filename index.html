@@ -58,6 +58,7 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <button id="save-source" class="secondary" type="button">Salvar link neste computador</button>
 <p id="source-status" role="status"></p>
 <p id="automation-status" role="status"></p>
+<p id="import-error" role="alert" hidden></p>
 <button id="collect" type="button">Importar dos sistemas</button>
 <button id="validate" class="secondary" type="button" hidden>Abrir login oficial</button>
 <label style="margin-top:1rem">Horário diário <input id="daily" type="time"></label>
@@ -240,7 +241,16 @@ function connectCollector(readSettings) {
   const daily = document.querySelector('#daily');
   const source = document.querySelector('#airtable-source');
   const sourceStatus = document.querySelector('#source-status');
+  const importError = document.querySelector('#import-error');
+  const contract = document.querySelector('#compare [name="contract"]');
   let shownAt, requiredSource, activeSettings;
+  let starting = false;
+  let sourceEdited = false;
+
+  function showImportError(message) {
+    importError.textContent = message;
+    importError.hidden = !message;
+  }
 
   async function api(path, data) {
     const response = await fetch('/api/' + path, data ? {
@@ -254,7 +264,7 @@ function connectCollector(readSettings) {
   async function refresh() {
     try {
       const state = await api('status');
-      collect.disabled = ['executando', 'validando'].includes(state.status);
+      collect.disabled = starting || ['executando', 'validando'].includes(state.status);
       validate.hidden = state.status !== 'validacao';
       requiredSource = state.fonte;
       const labels = {
@@ -278,19 +288,49 @@ function connectCollector(readSettings) {
   }
 
   async function start(path, data) {
+    if (starting) return;
+    starting = true;
+    collect.disabled = true;
+    showImportError('');
     try {
       await api(path, data);
-      await refresh();
+      if (path === 'coletar') sourceStatus.textContent = 'Link salvo neste computador.';
     } catch (error) {
-      status.textContent = error.message;
+      showImportError(error.message);
+    } finally {
+      starting = false;
+      await refresh();
     }
   }
   function filters(settings) {
     return Object.fromEntries(Object.entries(settings).filter(([name]) => name !== 'contract'));
   }
-  collect.addEventListener('click', () => {
-    activeSettings = readSettings();
-    start('coletar', { contract: activeSettings.contract, settings: filters(activeSettings) });
+  function beginCollection() {
+    const settings = readSettings();
+    if (!source.value.trim()) {
+      showImportError('Cole o link da página Estagiários do Airtable.');
+      source.focus();
+      return;
+    }
+    if (!/^[0-9]{1,20}$/.test(settings.contract)) {
+      showImportError('Preencha o número do contrato do Backoffice.');
+      contract.closest('details').open = true;
+      contract.focus();
+      return;
+    }
+    activeSettings = settings;
+    start('coletar', { contract: settings.contract, settings: filters(settings), airtableUrl: source.value.trim() });
+  }
+  collect.addEventListener('click', beginCollection);
+  source.addEventListener('input', () => {
+    sourceEdited = true;
+    showImportError('');
+    sourceStatus.textContent = source.value.trim() ? 'Clique em Importar dos sistemas para iniciar.' : '';
+  });
+  source.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!collect.disabled) beginCollection();
   });
   validate.addEventListener('click', () => start('validar', { source: requiredSource }));
   document.querySelector('#agenda').addEventListener('click', async () => {
@@ -312,7 +352,7 @@ function connectCollector(readSettings) {
     }
   });
   panel.hidden = false;
-  api('fontes').then(config => { source.value = config.airtableUrl; }).catch(error => {
+  api('fontes').then(config => { if (!sourceEdited) source.value = config.airtableUrl; }).catch(error => {
     sourceStatus.textContent = error.message;
   });
   api('agenda').then(config => { daily.value = config.hour; }).catch(error => { agendaStatus.textContent = error.message; });
