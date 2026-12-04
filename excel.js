@@ -205,7 +205,7 @@ function downloadConferenceWorkbook(result) {
   const url = URL.createObjectURL(conferenceWorkbook(result));
   download.href = url;
   const today = new Date().toLocaleDateString('sv-SE');
-  download.download = 'Conferencia_Estagiarios_' + today + '.xlsx';
+  download.download = 'Conferencia_Estagiarios_RJ_Autonomos_' + today + '.xlsx';
   document.body.append(download);
   download.click();
   download.remove();

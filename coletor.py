@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from urllib.parse import urlsplit
 import csv
+import errno
 import json
 import os
 import re
@@ -599,11 +600,12 @@ class PortalHandler(BaseHTTPRequestHandler):
         return self.headers.get("Host") == f"localhost:{PORT}"
 
     def do_GET(self):
+        path = urlsplit(self.path).path
         if not self.local_host():
             self.reply(403, {})
-        elif self.path == "/":
+        elif path == "/":
             self.reply(200, APP.read_bytes(), "text/html; charset=utf-8")
-        elif urlsplit(self.path).path == "/excel.js":
+        elif path == "/excel.js":
             self.reply(200, APP.with_name("excel.js").read_bytes(), "text/javascript; charset=utf-8")
         elif self.path == "/api/status":
             with lock:
@@ -715,11 +717,18 @@ class PortalHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    with ThreadingHTTPServer((HOST, PORT), PortalHandler) as server:
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), PortalHandler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) != 10048:
+            raise
+        raise SystemExit("Ja existe um painel em localhost:8765. Feche a janela preta do coletor anterior e execute este iniciador novamente.")
+
+    with server:
         Thread(target=run_schedule, args=(stop,), daemon=True).start()
         Thread(target=run_sync, args=(stop,), daemon=True).start()
         print(f"Portal local em {ORIGIN}", flush=True)
-        webbrowser.open(ORIGIN)
+        webbrowser.open(f"{ORIGIN}/?relatorio=rj-autonomos")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
