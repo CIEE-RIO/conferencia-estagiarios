@@ -33,7 +33,7 @@ function reportSheets(result) {
         ['CPFs repetidos no Airtable', result.airtable.duplicates.length],
         ['Linhas com CPF vazio ou inválido no Backoffice', result.ciee.pending],
         ['Linhas com CPF vazio ou inválido no Airtable', result.airtable.pending],
-        ['Linhas excluídas por UF no Airtable', result.excludedUf],
+        ['RJ + Autonomos', result.excludedByUf.length],
         ['Linhas sem UF identificada no Airtable', result.unknownUf],
       ],
     },
@@ -62,6 +62,15 @@ function reportSheets(result) {
     {
       name: 'Duplicados', columns: ['CPF', 'Sistema', 'Nome', 'Empresa', 'Ocorrências'], widths: [20, 22, 38, 42, 17],
       rows: duplicated,
+    },
+    {
+      name: 'RJ + Autonomos', columns: ['CPF', 'Nome', 'Empresa', 'Cliente', 'Cidade da empresa', 'UF'],
+      widths: [20, 38, 42, 36, 32, 9],
+      rows: result.excludedByUf.map(({ row, state }) => {
+        const cpf = row['CPF do estag'];
+        return [cpfText(normalizeCpf(cpf) ?? cpf), row['Nome Completo da(o) Estagiária(o)'],
+          row.Empresa, row['Cliente (from Empresa)'], row[cityField], state];
+      }),
     },
   ];
 }

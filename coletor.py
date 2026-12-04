@@ -603,7 +603,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             self.reply(403, {})
         elif self.path == "/":
             self.reply(200, APP.read_bytes(), "text/html; charset=utf-8")
-        elif self.path == "/excel.js":
+        elif urlsplit(self.path).path == "/excel.js":
             self.reply(200, APP.with_name("excel.js").read_bytes(), "text/javascript; charset=utf-8")
         elif self.path == "/api/status":
             with lock:

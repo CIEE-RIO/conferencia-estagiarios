@@ -84,7 +84,7 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <p id="excel-error" role="alert" hidden></p>
 </section>
 </main>
-<script src="./excel.js"></script>
+<script src="./excel.js?v=2"></script>
 <script>
 const cityField = 'Cidade (from Cidade) (from empresas)';
 const settingsFields = ['contract', 'status', 'client', 'company', 'firstDate', 'lastDate', 'states'];
@@ -182,7 +182,8 @@ function compareReports(cieeText, airtableText, options) {
   ].filter(([, value]) => value);
   const airtableRequired = ['CPF do estag', cityField, ...filters.map(([column]) => column)];
   const airtableRows = parseCsv(airtableText, ',', airtableRequired, 'Airtable');
-  let excludedUf = 0, unknownUf = 0;
+  const excludedByUf = [];
+  let unknownUf = 0;
   const filtered = airtableRows.filter(row => {
     if (!filters.every(([column, value, transform]) => {
       const actual = transform ? transform(row[column]) : row[column];
@@ -190,7 +191,7 @@ function compareReports(cieeText, airtableText, options) {
     })) return false;
     const state = /\(([A-Z]{2})\)$/.exec(row[cityField].toUpperCase())?.[1];
     if (states.has(state)) {
-      excludedUf++;
+      excludedByUf.push({ row, state });
       return false;
     }
     if (!state) unknownUf++;
@@ -200,7 +201,7 @@ function compareReports(cieeText, airtableText, options) {
   const airtable = indexCpf(filtered, 'CPF do estag');
   const onlyCiee = [...ciee.counts.keys()].filter(cpf => !airtable.counts.has(cpf));
   const onlyAirtable = [...airtable.counts.keys()].filter(cpf => !ciee.counts.has(cpf));
-  return { ciee, airtable, onlyCiee, onlyAirtable, both: ciee.counts.size - onlyCiee.length, excludedUf, unknownUf };
+  return { ciee, airtable, onlyCiee, onlyAirtable, both: ciee.counts.size - onlyCiee.length, excludedByUf, unknownUf };
 }
 
 function element(tag, text) {
@@ -221,7 +222,7 @@ function showResults(result) {
     return card;
   }));
   document.querySelector('#notes').textContent =
-    result.excludedUf + ' linhas excluídas por UF no Airtable. ' +
+    'RJ + Autonomos (' + result.excludedByUf.length.toLocaleString('pt-BR') + ' linhas). ' +
     result.unknownUf + ' linhas do Airtable sem UF identificada. ' +
     (result.ciee.pending + result.airtable.pending) + ' linhas com CPF vazio ou inválido.';
   const groups = [
