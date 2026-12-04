@@ -122,7 +122,7 @@ def run_schedule(stop):
                 not schedule.get("hour")
                 or schedule.get("last_date") == today
                 or timestamp.strftime("%H:%M") < schedule["hour"]
-                or current["status"] in {"executando", "validando"}
+                or current["status"] in {"executando", "validando", "aguardando_csv"}
                 or current.get("janelaAberta")
             ):
                 continue
@@ -177,10 +177,17 @@ def source_step(page, source, label):
         raise ValueError(f"{name}: não foi possível {label}.") from error
 
 
-def save_csv(page, button, directory, filename, expected_column, delimiter):
+def download_from(page, button):
     with page.expect_download(timeout=60000) as event:
         button.click(timeout=20000)
-    download = event.value
+    return event.value
+
+
+def save_csv(page, button, directory, filename, expected_column, delimiter):
+    return read_csv_download(download_from(page, button), directory, filename, expected_column, delimiter)
+
+
+def read_csv_download(download, directory, filename, expected_column, delimiter):
     path = directory / filename
     download.save_as(path)
     text = path.read_text(encoding="utf-8-sig")
@@ -256,6 +263,17 @@ def collect_airtable(page, directory, url):
         if login_view(page, "Airtable"):
             raise LoginRequired("Airtable")
 
+    try:
+        export = airtable_export_control(page)
+        with source_step(page, "Airtable", "baixar o CSV"):
+            download = download_from(page, export)
+    except ValueError:
+        download = wait_airtable_export(page)
+
+    return read_csv_download(download, directory, "airtable.csv", "CPF do estag", ",")
+
+
+def airtable_export_control(page):
     export = page.get_by_text(re.compile(
         r"^(Export data as CSV|Download data|Exportar dados como CSV|Baixar dados)$", re.I
     )).filter(visible=True).first
@@ -302,9 +320,36 @@ def collect_airtable(page, directory, url):
                     raise ValueError("Airtable: não encontrei o menu de três pontos ao lado dos filtros.")
                 controls.nth(index).click()
 
-    with source_step(page, "Airtable", "selecionar Export data as CSV e baixar o arquivo"):
+    with source_step(page, "Airtable", "localizar Export data as CSV"):
         wait_for_view(page, export, "Airtable")
-        return save_csv(page, export, directory, "airtable.csv", "CPF do estag", ",")
+    return export
+
+
+def wait_airtable_export(page):
+    from playwright.sync_api import Error as PlaywrightError
+
+    global current
+    downloads = []
+
+    def receive_csv(download):
+        if download.suggested_filename.lower().endswith(".csv"):
+            downloads.append(download)
+
+    page.on("download", receive_csv)
+    with lock:
+        current = {"status": "aguardando_csv", "fonte": "Airtable"}
+    try:
+        while not downloads and not stop.is_set() and not page.is_closed():
+            page.wait_for_timeout(400)
+        if downloads:
+            return downloads[0]
+    except PlaywrightError:
+        if not page.is_closed():
+            raise
+    finally:
+        page.remove_listener("download", receive_csv)
+
+    raise ValueError("Airtable: a espera terminou antes de o coletor receber o CSV.")
 
 
 def keep_failed_window(browser, state):
@@ -520,7 +565,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             return
         response = {"status": "executando"}
         with lock:
-            if current["status"] in {"executando", "validando"}:
+            if current["status"] in {"executando", "validando", "aguardando_csv"}:
                 self.reply(409, {"mensagem": "Já existe uma operação no coletor."})
                 return
             if self.path == "/api/coletar" and "airtableUrl" in data:
