@@ -86,7 +86,7 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 const cityField = 'Cidade (from Cidade) (from empresas)';
 const settingsFields = ['contract', 'status', 'client', 'company', 'firstDate', 'lastDate', 'states'];
 
-function parseCsv(text, delimiter, requiredColumns) {
+function parseCsv(text, delimiter, requiredColumns, source) {
   const rows = [];
   let row = [], field = '', quoted = false;
   for (let i = 0; i < text.length; i++) {
@@ -114,14 +114,18 @@ function parseCsv(text, delimiter, requiredColumns) {
       field += char;
     }
   }
-  if (quoted) throw Error('O arquivo CSV tem um campo entre aspas incompleto.');
+  if (quoted) throw Error(source + ': o CSV tem um campo entre aspas incompleto.');
   if (row.length || field.trim()) rows.push([...row, field]);
   const headers = rows.shift()?.map(value => value.trim()) ?? [];
   const missing = requiredColumns.filter(name => !headers.includes(name));
-  if (missing.length) throw Error('Colunas ausentes no relatório: ' + missing.join(', ') + '.');
-  return rows.map((values, index) => {
-    if (values.length !== headers.length) throw Error('Linha de dados ' + (index + 1) + ' com quantidade incorreta de colunas.');
-    return Object.fromEntries(headers.map((name, position) => [name, values[position].trim()]));
+  if (missing.length) throw Error(source + ': colunas esperadas ausentes no CSV (' + missing.join(', ') + ').');
+  const rightmostRequired = Math.max(-1, ...requiredColumns.map(name => headers.indexOf(name)));
+  return rows.flatMap((values, index) => {
+    if (!values.some(value => value.trim())) return [];
+    if (values.length <= rightmostRequired || values.slice(headers.length).some(value => value.trim())) {
+      throw Error(source + ': o registro ' + (index + 1) + ' do CSV tem colunas inconsistentes.');
+    }
+    return [Object.fromEntries(headers.map((name, position) => [name, (values[position] || '').trim()]))];
   });
 }
 
@@ -160,7 +164,7 @@ function compareReports(cieeText, airtableText, options) {
   const states = new Set(options.states.toUpperCase().split(/[\s,;]+/).filter(Boolean));
   if ([...states].some(state => !/^[A-Z]{2}$/.test(state))) throw Error('Informe as UFs com duas letras, separadas por vírgula.');
   const cieeRequired = ['CPF_ESTUDANTE', ...(options.contract ? ['CONTRATO_EMPRESA'] : [])];
-  const cieeRows = parseCsv(cieeText, ';', cieeRequired);
+  const cieeRows = parseCsv(cieeText, ';', cieeRequired, 'Backoffice CIEE');
   if (options.contract && cieeRows.length && cieeRows.some(row => row.CONTRATO_EMPRESA !== options.contract)) {
     throw Error('O CSV do Backoffice contém um contrato diferente do número informado.');
   }
@@ -172,7 +176,7 @@ function compareReports(cieeText, airtableText, options) {
     ['Último Dia', options.lastDate, isoDay],
   ].filter(([, value]) => value);
   const airtableRequired = ['CPF do estag', cityField, ...filters.map(([column]) => column)];
-  const airtableRows = parseCsv(airtableText, ',', airtableRequired);
+  const airtableRows = parseCsv(airtableText, ',', airtableRequired, 'Airtable');
   let excludedUf = 0, unknownUf = 0;
   const filtered = airtableRows.filter(row => {
     if (!filters.every(([column, value, transform]) => {
@@ -270,7 +274,8 @@ function connectCollector(readSettings) {
       const labels = {
         pronto: 'Pronto para importar.',
         executando: 'Buscando os relatórios no Edge.',
-        aguardando_csv: 'No Airtable aberto no Edge, confira Status e Cliente. Clique nos três pontos e em Export data as CSV. Se o Edge pedir, clique em Salvar. A conferência retoma quando o CSV chegar.',
+        aguardando_csv: (state.mensagem ? state.mensagem + ' ' : '') +
+          'No Airtable aberto no Edge, confira Status e Cliente. Clique nos três pontos e em Export data as CSV. Se o Edge pedir, clique em Salvar.',
         validando: 'Conclua o login na janela do Edge, feche essa janela e clique em Importar dos sistemas.',
         validacao: state.fonte === 'Backoffice' ? 'Validação Microsoft necessária.' : 'Login do Airtable necessário.',
         erro: state.mensagem,
