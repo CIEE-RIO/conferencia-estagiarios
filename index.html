@@ -493,13 +493,21 @@ async function startFirebase() {
           body: JSON.stringify({ fields: {
             uid: { stringValue: user.uid },
             horario: { timestampValue: new Date().toISOString() },
-            status: { stringValue: 'erro' },
-            fonte: { stringValue: 'Backoffice' },
+            status: { stringValue: 'concluido' },
+            fonte: { stringValue: '' },
+            emComum: { integerValue: '0' },
+            soBackoffice: { integerValue: '0' },
+            soAirtable: { integerValue: '0' },
+            excluidosPorUf: { integerValue: '0' },
+            semUf: { integerValue: '0' },
+            pendencias: { integerValue: '0' },
+            duplicadosBackoffice: { integerValue: '0' },
+            duplicadosAirtable: { integerValue: '0' },
           } }),
         },
       );
       testStatus.textContent = request.ok
-        ? 'Gravação de diagnóstico confirmada. O histórico de conferências não foi alterado.'
+        ? 'Gravação de um resumo de diagnóstico confirmada.'
         : 'O Firebase recusou a gravação de diagnóstico (' + request.status + ').';
     } catch {
       testStatus.textContent = 'Não foi possível chegar ao Firebase para testar a gravação.';
