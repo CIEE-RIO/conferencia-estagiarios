@@ -54,6 +54,9 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 </form>
 <section id="automation" hidden>
 <h2>Importação automática</h2>
+<label>Link da página Estagiários no Airtable <input id="airtable-source" type="url" autocomplete="off"></label>
+<button id="save-source" class="secondary" type="button">Salvar link neste computador</button>
+<p id="source-status" role="status"></p>
 <p id="automation-status" role="status"></p>
 <button id="collect" type="button">Importar dos sistemas</button>
 <button id="validate" class="secondary" type="button" hidden>Abrir login oficial</button>
@@ -233,6 +236,8 @@ function connectCollector(readSettings) {
   const validate = document.querySelector('#validate');
   const agendaStatus = document.querySelector('#agenda-status');
   const daily = document.querySelector('#daily');
+  const source = document.querySelector('#airtable-source');
+  const sourceStatus = document.querySelector('#source-status');
   let shownAt, requiredSource, activeSettings;
 
   async function api(path, data) {
@@ -295,7 +300,19 @@ function connectCollector(readSettings) {
       agendaStatus.textContent = error.message;
     }
   });
+  document.querySelector('#save-source').addEventListener('click', async () => {
+    try {
+      const savedSource = await api('fontes', { airtableUrl: source.value.trim() });
+      source.value = savedSource.airtableUrl;
+      sourceStatus.textContent = 'Link salvo neste computador.';
+    } catch (error) {
+      sourceStatus.textContent = error.message;
+    }
+  });
   panel.hidden = false;
+  api('fontes').then(config => { source.value = config.airtableUrl; }).catch(error => {
+    sourceStatus.textContent = error.message;
+  });
   api('agenda').then(config => { daily.value = config.hour; }).catch(error => { agendaStatus.textContent = error.message; });
   refresh();
   setInterval(refresh, 2500);
