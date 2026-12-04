@@ -165,15 +165,16 @@ def wait_for_view(page, element, source, timeout=20000):
 
 
 @contextmanager
-def backoffice_step(page, label):
+def source_step(page, source, label):
     from playwright.sync_api import Error as PlaywrightError
 
     try:
         yield
     except PlaywrightError as error:
-        if login_view(page, "Backoffice"):
-            raise LoginRequired("Backoffice") from error
-        raise ValueError(f"Backoffice CIEE: não foi possível {label}.") from error
+        if login_view(page, source):
+            raise LoginRequired(source) from error
+        name = "Backoffice CIEE" if source == "Backoffice" else source
+        raise ValueError(f"{name}: não foi possível {label}.") from error
 
 
 def save_csv(page, button, directory, filename, expected_column, delimiter):
@@ -192,7 +193,7 @@ def save_csv(page, button, directory, filename, expected_column, delimiter):
 def collect_backoffice(page, contract, directory):
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-    with backoffice_step(page, "abrir o ambiente administrativo"):
+    with source_step(page, "Backoffice", "abrir o ambiente administrativo"):
         page.goto(BACKOFFICE_ADMIN, wait_until="domcontentloaded")
         if login_view(page, "Backoffice"):
             raise LoginRequired("Backoffice")
@@ -202,7 +203,7 @@ def collect_backoffice(page, contract, directory):
     contract_field = page.locator("#contratoId-input")
     filter_toggle = page.locator("button.btn-filtro-avancado")
     filters_heading = page.get_by_role("heading", name="Filtrar por:", exact=True)
-    with backoffice_step(page, "abrir Consultar contratos de empresa"):
+    with source_step(page, "Backoffice", "abrir Consultar contratos de empresa"):
         consultation = page.get_by_role("link", name="Consultar contratos de empresa", exact=True)
         try:
             if not consultation.is_visible():
@@ -215,12 +216,12 @@ def collect_backoffice(page, contract, directory):
             page.goto(BACKOFFICE_CONTRACTS, wait_until="domcontentloaded")
             wait_for_view(page, filter_toggle, "Backoffice")
 
-    with backoffice_step(page, "abrir o menu de filtros da consulta"):
+    with source_step(page, "Backoffice", "abrir o menu de filtros da consulta"):
         if not filters_heading.is_visible():
             filter_toggle.click(timeout=30000)
         wait_for_view(page, filters_heading, "Backoffice")
 
-    with backoffice_step(page, "clicar e preencher o campo Número do contrato"):
+    with source_step(page, "Backoffice", "clicar e preencher o campo Número do contrato"):
         wait_for_view(page, contract_field, "Backoffice")
         contract_field.click()
         if contract_field.input_value():
@@ -230,35 +231,80 @@ def collect_backoffice(page, contract, directory):
         if contract_field.input_value().strip() != contract:
             raise ValueError("Backoffice CIEE: o campo Número do contrato não aceitou todos os dígitos.")
 
-    with backoffice_step(page, "aplicar o filtro e encontrar o contrato"):
+    with source_step(page, "Backoffice", "aplicar o filtro e encontrar o contrato"):
         page.get_by_role("button", name="Aplicar filtros", exact=True).click()
         filters_heading.wait_for(state="hidden")
         row = page.get_by_role("row").filter(has=page.get_by_text(contract, exact=True)).first
         wait_for_view(page, row, "Backoffice")
         row.click()
 
-    with backoffice_step(page, "abrir Contratados → Ativos"):
+    with source_step(page, "Backoffice", "abrir Contratados → Ativos"):
         page.get_by_role("button", name="Menu do contrato").click()
         ativos = page.get_by_text("Ativos", exact=True)
         if not ativos.is_visible():
             page.get_by_text("Contratados", exact=True).click()
         ativos.click()
 
-    with backoffice_step(page, "baixar o CSV em Exportar relatório"):
+    with source_step(page, "Backoffice", "baixar o CSV em Exportar relatório"):
         export = page.get_by_role("button", name=re.compile(r"Exportar relat[oó]rio", re.I))
         return save_csv(page, export, directory, "backoffice.csv", "CPF_ESTUDANTE", ";")
 
 
 def collect_airtable(page, directory, url):
-    open_source(page, url, "Airtable", login=False)
-    menu = page.get_by_text("Estagiários", exact=True)
-    wait_for_view(page, menu.first, "Airtable")
-    menu.first.click()
-    direct = page.get_by_text("Export data as CSV", exact=True)
-    if not direct.is_visible():
-        more = page.get_by_role("button", name=re.compile(r"^(More|More options|Mais|Mais opções|\.\.\.|…)\s*$", re.I))
-        more.click(timeout=15000)
-    return save_csv(page, direct, directory, "airtable.csv", "CPF do estag", ",")
+    with source_step(page, "Airtable", "abrir a página Estagiários"):
+        open_source(page, url, "Airtable", login=False)
+        if login_view(page, "Airtable"):
+            raise LoginRequired("Airtable")
+
+    export = page.get_by_text(re.compile(
+        r"^(Export data as CSV|Download data|Exportar dados como CSV|Baixar dados)$", re.I
+    )).filter(visible=True).first
+    more = page.get_by_role("button", name=re.compile(
+        r"^(More(?: (?:options|actions|page actions))?|Page (?:options|actions|menu)|"
+        r"Mais(?: (?:opções|ações))?|(?:Opções|Ações|Menu) da página|\.\.\.|…)$", re.I
+    )).filter(visible=True)
+    sort = page.get_by_text(re.compile(r"^(Sort|Ordenar|Classificar)$", re.I)).filter(visible=True).first
+    with source_step(page, "Airtable", "abrir o menu de três pontos da barra de ferramentas"):
+        wait_for_view(page, export.or_(sort).first, "Airtable")
+        if not export.is_visible():
+            anchor = sort.bounding_box()
+            named = more.bounding_box() if more.count() == 1 else None
+            if anchor and named and named["x"] > anchor["x"] + anchor["width"] and abs(
+                named["y"] + named["height"] / 2 - anchor["y"] - anchor["height"] / 2
+            ) <= 15:
+                more.click()
+            else:
+                controls = page.locator(
+                    'button:visible, [role=button]:visible, [aria-haspopup=menu]:visible, [tabindex="0"]:visible'
+                )
+                index = controls.evaluate_all(
+                    r"""(items, sort) => {
+                        let position = -1;
+                        let rightmost = sort.x + sort.width;
+                        const midY = sort.y + sort.height / 2;
+                        items.forEach((item, index) => {
+                            const box = item.getBoundingClientRect();
+                            const label = (item.getAttribute('aria-label') || item.title || item.textContent).trim();
+                            const isMenu = /^(more( options| actions)?|page (menu|options|actions)|mais( opções| ações)?|…|\.\.\.)$/i.test(label);
+                            const iconOnly = !label && (item.querySelector('svg') || item.hasAttribute('aria-haspopup'));
+                            if (box.width > 0 && box.height > 0 && (isMenu || iconOnly)
+                                && Math.abs(box.y + box.height / 2 - midY) <= 15
+                                && box.x > rightmost && box.x - sort.x < 640) {
+                                position = index;
+                                rightmost = box.x;
+                            }
+                        });
+                        return position;
+                    }""",
+                    anchor,
+                ) if anchor else -1
+                if index < 0:
+                    raise ValueError("Airtable: não encontrei o menu de três pontos ao lado dos filtros.")
+                controls.nth(index).click()
+
+    with source_step(page, "Airtable", "selecionar Export data as CSV e baixar o arquivo"):
+        wait_for_view(page, export, "Airtable")
+        return save_csv(page, export, directory, "airtable.csv", "CPF do estag", ",")
 
 
 def keep_failed_window(browser, state):
