@@ -80,8 +80,11 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <div class="metrics" id="totals"></div>
 <p id="notes"></p>
 <div id="differences"></div>
+<button type="button" id="download-excel">Baixar relatório Excel</button>
+<p id="excel-error" role="alert" hidden></p>
 </section>
 </main>
+<script src="./excel.js"></script>
 <script>
 const cityField = 'Cidade (from Cidade) (from empresas)';
 const settingsFields = ['contract', 'status', 'client', 'company', 'firstDate', 'lastDate', 'states'];
@@ -143,6 +146,7 @@ function normalizeCpf(value) {
 
 function indexCpf(rows, field) {
   const counts = new Map();
+  const records = new Map();
   let pending = 0;
   for (const row of rows) {
     const cpf = normalizeCpf(row[field]);
@@ -150,9 +154,10 @@ function indexCpf(rows, field) {
       pending++;
       continue;
     }
+    if (!records.has(cpf)) records.set(cpf, row);
     counts.set(cpf, (counts.get(cpf) ?? 0) + 1);
   }
-  return { counts, pending, duplicates: [...counts].filter(([, count]) => count > 1).map(([cpf]) => cpf) };
+  return { counts, records, pending, duplicates: [...counts].filter(([, count]) => count > 1).map(([cpf]) => cpf) };
 }
 
 function isoDay(value) {
@@ -233,6 +238,17 @@ function showResults(result) {
     details.append(list);
     return details;
   }));
+  const excelError = document.querySelector('#excel-error');
+  excelError.hidden = true;
+  document.querySelector('#download-excel').onclick = () => {
+    excelError.hidden = true;
+    try {
+      downloadConferenceWorkbook(result);
+    } catch (error) {
+      excelError.textContent = error.message;
+      excelError.hidden = false;
+    }
+  };
   document.querySelector('#results').hidden = false;
 }
 
