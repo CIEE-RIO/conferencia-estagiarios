@@ -17,7 +17,13 @@ A conferência manual no GitHub Pages processa os CSVs no navegador. O download 
 
 O Airtable exporta a seleção atual da tela **Estagiários**. Para trocar de cliente, ajuste a seleção na origem e os filtros no portal. Os arquivos temporários são descartados depois da coleta. Os detalhes do cruzamento ficam disponíveis apenas durante a execução do programa local.
 
-## Ativar o Firebase em um projeto separado
+## Autorizar o coletor no Firebase
+
+O projeto `conferencia-de-estagiarios` já está criado. O arquivo `firebase-web.json` contém a configuração pública do aplicativo. A conta Google de quem consulta ou coleta precisa ter um perfil ativo no Firestore.
+
+Se a equipe estiver usando o projeto já criado, siga os passos 4 e 5 abaixo.
+
+### Provisionar outro projeto
 
 1. Crie o projeto, registre um aplicativo Web, habilite **Authentication → Google** e crie o Firestore em modo de produção. Autorize `localhost` no Authentication para o coletor, além do domínio da publicação que usará o histórico.
 2. Copie apenas o objeto de configuração Web para `%LOCALAPPDATA%\CIEE-Conferencia\firebase-web.local.json`. Mantenha o `authDomain` padrão do projeto. A configuração Web também pode ser servida como `firebase-web.json` junto à página do histórico. Ela contém identificadores do aplicativo, nunca chaves administrativas.
