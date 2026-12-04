@@ -196,17 +196,28 @@ def collect_backoffice(page, contract, directory):
 
     contract_field = page.locator("#contratoId-input")
     filter_toggle = page.locator("button.btn-filtro-avancado")
-    with backoffice_step(page, "abrir o filtro do número do contrato"):
+    filters_heading = page.get_by_role("heading", name="Filtrar por:", exact=True)
+    with backoffice_step(page, "abrir o menu de filtros"):
         menu.click()
         page.get_by_role("link", name="Consultar contratos de empresa", exact=True).click()
-        wait_for_view(page, contract_field.or_(filter_toggle).first, "Backoffice")
-        if not contract_field.is_visible():
+        wait_for_view(page, filter_toggle, "Backoffice")
+        if not filters_heading.is_visible():
             filter_toggle.click(timeout=30000)
+        wait_for_view(page, filters_heading, "Backoffice")
+
+    with backoffice_step(page, "clicar e preencher o campo Número do contrato"):
         wait_for_view(page, contract_field, "Backoffice")
+        contract_field.click()
+        if contract_field.input_value():
+            contract_field.press("Control+a")
+            contract_field.press("Backspace")
+        contract_field.press_sequentially(contract, delay=50)
+        if contract_field.input_value().strip() != contract:
+            raise ValueError("Backoffice CIEE: o campo Número do contrato não aceitou todos os dígitos.")
 
     with backoffice_step(page, "aplicar o filtro e encontrar o contrato"):
-        contract_field.fill(contract)
         page.get_by_role("button", name="Aplicar filtros", exact=True).click()
+        filters_heading.wait_for(state="hidden")
         row = page.get_by_role("row").filter(has=page.get_by_text(contract, exact=True)).first
         wait_for_view(page, row, "Backoffice")
         row.click()
