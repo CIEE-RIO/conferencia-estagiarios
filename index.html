@@ -13,12 +13,23 @@ main{max-width:69rem;margin:auto;padding:2rem 1rem 4rem}h1{font-size:clamp(1.8re
 section,details{background:white;border:1px solid var(--line);border-radius:1rem;padding:1.2rem;margin-bottom:1rem}
 summary{font-weight:700;cursor:pointer}details[open] summary{margin-bottom:1rem}
 .grid,.metrics{display:grid;gap:.9rem;grid-template-columns:repeat(2,minmax(0,1fr))}
-.settings,.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.settings{grid-template-columns:repeat(3,minmax(0,1fr))}
+.metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
 label{display:grid;gap:.35rem;font-size:.9rem;font-weight:650}input,button{font:inherit;min-width:0}
 input{padding:.65rem;border:1px solid #b8cce4;border-radius:.55rem;color:var(--ink);background:white;width:100%}
 button{margin-top:1rem;background:var(--blue);color:white;border:0;border-radius:.6rem;padding:.7rem 1rem;font-weight:700;cursor:pointer}
 button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--paper);padding:.8rem;border-radius:.7rem}.metrics strong{display:block;font-size:1.65rem}
+.celebration{display:flex;align-items:center;gap:.75rem;padding:.9rem;margin-top:.9rem;background:#edf9f2;border:1px solid #b8e4cb;border-radius:.7rem;color:#165c39}
+.celebration-icon{display:grid;place-items:center;flex:none;width:2rem;height:2rem;border-radius:50%;background:#187744;color:white;font-size:1.2rem}
+.celebration strong,.celebration-copy{display:block}
+@media(prefers-reduced-motion:no-preference){
+  .celebration{animation:celebration-enter .45s ease-out both}
+  .celebration-icon{animation:celebration-check .6s ease-out both}
+}
+@keyframes celebration-enter{from{opacity:0;transform:translateY(.5rem)}to{opacity:1;transform:translateY(0)}}
+@keyframes celebration-check{0%{transform:scale(.5)}65%{transform:scale(1.18)}100%{transform:scale(1)}}
 [role=alert]{color:#a32832}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}
+@media(max-width:960px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.grid,.settings,.metrics{grid-template-columns:1fr}}
 </style>
 </head>
@@ -78,6 +89,7 @@ button.secondary{background:#e9f1fd;color:#174b92}.metrics div{background:var(--
 <section id="results" hidden aria-live="polite">
 <h2>Resultado da conferência</h2>
 <div class="metrics" id="totals"></div>
+<div id="celebration"></div>
 <p id="notes"></p>
 <div id="differences"></div>
 <button type="button" id="download-excel">Baixar relatório Excel com RJ + Autonomos</button>
@@ -215,14 +227,29 @@ function showResults(result) {
     ['Presentes nos dois', result.both],
     ['Somente no Backoffice', result.onlyCiee.length],
     ['Somente no Airtable', result.onlyAirtable.length],
+    ['RJ + Autonomos', result.excludedByUf.length],
   ];
   document.querySelector('#totals').replaceChildren(...metrics.map(([label, amount]) => {
     const card = element('div', label);
     card.append(element('strong', amount.toLocaleString('pt-BR')));
     return card;
   }));
+  const celebration = document.querySelector('#celebration');
+  celebration.replaceChildren();
+  if (result.onlyCiee.length === 0 && result.onlyAirtable.length === 0) {
+    const notice = element('div');
+    notice.className = 'celebration';
+    const icon = element('span', '✓');
+    icon.className = 'celebration-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const text = element('div');
+    const copy = element('span', 'Nenhum CPF ficou exclusivo de um dos sistemas após os filtros.');
+    copy.className = 'celebration-copy';
+    text.append(element('strong', 'Parabéns!'), copy);
+    notice.append(icon, text);
+    celebration.append(notice);
+  }
   document.querySelector('#notes').textContent =
-    'RJ + Autonomos (' + result.excludedByUf.length.toLocaleString('pt-BR') + ' linhas). ' +
     result.unknownUf + ' linhas do Airtable sem UF identificada. ' +
     (result.ciee.pending + result.airtable.pending) + ' linhas com CPF vazio ou inválido.';
   const groups = [
